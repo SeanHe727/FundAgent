@@ -1,0 +1,90 @@
+"""Build what the analyst reads for one fund: analysis date, red flags already checked by code, and all nine blocks in full. Offline; the packets are never changed.
+
+Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken."""
+import json, re, sys
+from pathlib import Path
+ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
+import build10 as B
+
+TEN = ROOT / "data/equity/ten"; TAKEN = "2026-12-22 至 23"
+NAMES = {1: "基金档案", 2: "基金经理", 3: "业绩和风险", 4: "持仓", 5: "持有的公司", 6: "经理原话", 7: "规模和持有人", 8: "同类和大盘背景", 9: "程序估算"}
+squeeze = lambda s: re.sub(r"\s+", "", s)
+dumps = lambda x: json.dumps(x, ensure_ascii=False, separators=(",", ":"))
+
+
+def report(code, kind): return squeeze((TEN / f"text/{code}/{kind}.txt").read_text())
+
+
+def notices(code):
+    return sorted((r["fbsj"][:10], r["title"]) for r in B.rows(B.saved(f"sina/{code}/notices.json")))
+
+
+def section(t, title, end=r"§\d|\d+\.\d+影响投资者"):
+    """Text of the last section with this title."""
+    at = [m.end() for m in re.finditer(r"\d+\.\d+[^。；§]{0,30}?" + re.escape(title), t)]      # a numbered heading, not the same words in a sentence
+    if not at: return None
+    x = t[at[-1]:]; m = re.search(end, x); return x[:m.start() if m else 400][:400]
+
+
+def flags(code, day, blocks):
+    """R4 R5 R7 R8 R9 R10 R11 R12, from data only."""
+    out = {}; put = lambda k, s, why, src: out.__setitem__(k, {"结果": s, "依据": why, "出处": src}); ago = f"{int(day[:4]) - 1}{day[4:]}"
+    b = {n: blocks[n] for n in blocks}; docs = sorted((d["公布日期"], d["报告"]) for d in b[6]["内容"]); recent = [r for d, r in docs if ago <= d <= day]; last = {k: max((r for r in recent if r[4:] in ks), default=None) for k, ks in (("season", ("Q1", "Q2", "Q3", "Q4")), ("half", ("H1", "FY")))}
+    # R4
+    said = {r: section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明") for r in recent}; bad = {r: s for r, s in said.items() if s and re.search(r"(出现|存在|发生)[^。]{0,40}(低于5000万元|低于5,000万元|低于五千万元|不满200人|不满二百人)", re.sub(r"(未|没有|不)(出现|存在|发生)[^；。]*", "", s))}
+    size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元；{n['报告期']} 持有人 {n['户数']:,.0f} 户"
+    put("R4", "有" if bad else "没查到" if any(s is None for s in said.values()) else "没有", (f"{max(bad)} 报告原文：{bad[max(bad)][:150]}…；" if bad else "最近一年各期报告的预警说明都没有这种情形；") + tail, "基金报告；7 规模和持有人")
+    # R5 and R9: people still serving, from the latest report
+    bio = b[2]["最近一份报告里的简介"]["原文"]; starts = ["%s-%02d-%02d" % (y, int(m), int(d)) for y, m, d in re.findall(r"(20\d\d) ?年 ?(\d{1,2}) ?月 ?(\d{1,2}) ?日 ?-", bio)]; people = list(b[2]["现任"]); known = len(starts) == len(people) > 0
+    put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people)}，任职日期 {'、'.join(starts)}", "2 基金经理")
+    total = B.nav(code)[3]; season = {}
+    for s in starts:
+        y, k = int(s[:4]), (int(s[5:7]) - 1) // 3; a = total[total.index < f"{y}-{3 * k + 1:02d}-01"]; z = total[total.index <= f"{y}-{3 * k + 3:02d}-31"]; season[s] = (z.iloc[-1] / a.iloc[-1] - 1) * 100
+    years = [int(x) for x in re.findall(r"(?:- ?|\b)(\d{1,2}) ?年?(?=[^\d月日])", " ".join(re.findall(r"日 ?- ?(\d{1,2} ?年?.)", bio)))]
+    hit = [s for s in starts if season[s] < -15]; fresh = [y for y in years if y < 2]
+    put("R9", "没查到" if not known or len(years) != len(people) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，当季基金收益 {season[s]:.2f}%" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
+    # R7
+    notes = notices(code); x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
+    # R8
+    old = f"{int(q[:4]) - 1}{q[4:]}"; r = size[q] / size[old]; put("R8", "有" if r >= 2 else "没有", f"{old} {size[old] / 1e4:,.0f} 万元，{q} {size[q] / 1e4:,.0f} 万元", "7 规模和持有人")
+    # R10
+    said = {r: section(report(code, r), "单一投资者持有基金份额比例达到或超过20%的情况") for r in (last["half"], last["season"]) if r}; no = lambda s: s and re.search(r"(无需要披露的|不存在|未发生|未出现|没有|^无)", s[:60])
+    put("R10", "没查到" if any(s is None for s in said.values()) else "没有" if all(map(no, said.values())) else "有", "；".join(f"{r}：{(s or '没找到这一节')[:60]}" for r, s in said.items()), "基金报告")
+    # R11
+    top = b[4]["每季前十大"][0]; x = [s["名称"] for s in top["股票"] if "ST" in s["名称"].upper()]; put("R11", "有" if x else "没有", f"{top['季度末']} 前十大" + ("里有 " + "、".join(x) if x else "的名称里没有 ST"), "4 持仓")
+    # R12: a limit not followed by a resumption; closures for Hong Kong holidays or bad weather end by themselves
+    lim = [(d, t) for d, t in notes if re.search(r"(暂停|限制|调整).{0,12}(申购|大额)", t) and not re.search(r"港股通|恢复|日暂停|销售业务|\d日至", t)]; res = [d for d, t in notes if "恢复" in t and "申购" in t]; x = [y for y in lim if not any(d >= y[0] for d in res) and y[0] >= f"{int(day[:4]) - 3}"]; hol = [(d, t) for d, t in notes if ago < d <= day and "港股通" in t and "暂停" in t]
+    put("R12", "有" if x else "没有", ("；".join(f"{d} 公告《{t}》" for d, t in x) if x else "公告标题里没有仍有效的限购或暂停申购") + ("；港股通休市日会按惯例暂停申购" if hol else ""), "基金公告标题（只看标题，未核对销售页面）")
+    return out
+
+
+def prepare(code):
+    blocks = {n: json.loads((TEN / f"packets/{code}/{n}_{t}.json").read_text()) for n, t in NAMES.items()}; day = blocks[1]["截止日"]; changes = []
+    h = blocks[4]["最近一次完整持仓"]["季度末"]; both = blocks[4]["买入前二十"][h]
+    if both and not blocks[4]["卖出前二十"][h]:
+        a = [x["金额_元"] for x in both]; up = [i for i in range(1, len(a)) if a[i] > a[i - 1]]; assert len(up) == 1, up
+        t = report(code, f"{h[:4]}H1"); mark = "累计卖出金额超出期初基金资产净值2%或前20名"; i, j = t.rfind("累计买入金额超出期初基金资产净值2%或前20名"), t.rfind(mark); assert 0 < i < j
+        cut = up[0]; money = lambda x: f"{x['金额_元'] / 100:.0f}"; has = lambda part, x: x["代码"] in part
+        assert all(has(t[i:j], x) for x in both[:cut]) and all(has(t[j:j + 6000], x) for x in both[cut:]), "trade list does not match the report"
+        blocks[4]["买入前二十"][h], blocks[4]["卖出前二十"][h] = both[:cut], both[cut:]; changes.append(f"{h} 买卖名单分开：买入 {cut} 只，卖出 {len(both) - cut} 只（原资料全放在买入里），已和报告原文核对")
+    for f in blocks[5]["公司"]:
+        if isinstance(f["股价_后复权"], dict): p = B.price(f["代码"]); f["股价_后复权"]["最后交易日"] = p.index[p.index <= day][-1]
+    changes.append(f"股价涨跌本来就算到 {day}，只把标注的最后交易日改对"); blocks[1]["费率取得日期"] = TAKEN; blocks[1]["新浪现在的基准取得日期"] = TAKEN; blocks[2]["现任经理和任期回报取得日期"] = TAKEN; changes.append("费率、新浪现在的基准、现任经理和任期回报注明取得日期")
+    late = []      # nothing published after the analysis date, block by block
+    def walk(x, path):
+        if isinstance(x, dict):
+            for k, v in x.items():
+                if k in ("公布日期", "日期", "最后交易日", "最后净值日") and isinstance(v, str) and (m := re.fullmatch(r"(\d{4})-?(\d\d)-?(\d\d)", v)) and "-".join(m.groups()) > day: late.append((path + "/" + k, v))
+                if re.fullmatch(r"\d{4}-\d\d-\d\d", k) and k > day: late.append((path, k))
+                walk(v, path + "/" + k)
+        elif isinstance(x, list): [walk(v, path) for v in x]
+    for n, b in blocks.items(): walk(b, str(n))
+    assert not late, late
+    red = flags(code, day, blocks)
+    text = f"分析日期：{day}\n基金：{blocks[1]['名称']}（{code}）\n\n程序已经查过的红旗：\n{dumps(red)}\n\n以下是全部 9 块资料。\n" + "\n".join(f"\n【{n} {NAMES[n]}】\n{dumps(b)}" for n, b in blocks.items())
+    return dict(code=code, name=blocks[1]["名称"], day=day, blocks=blocks, flags=red, changes=changes, text=text)
+
+
+if __name__ == "__main__":
+    for c in sys.argv[1:]:
+        p = prepare(c); print("####", c, p["name"], p["day"], len(p["text"]), p["changes"]); [print(k, v) for k, v in p["flags"].items()]
