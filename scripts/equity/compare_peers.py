@@ -23,24 +23,25 @@ def version():
     return hashlib.sha1(b"".join((S.ROOT / f).read_bytes() for f in ("investment_agent/peers.py", "scripts/equity/compare_peers.py"))).hexdigest()[:12]
 
 
-def growth(path):
-    """Total-return series of one saved file, from FIRST on; None when nothing usable is in it."""
+def growth(path, day):
+    """Total-return series of one saved file, from FIRST to day; None when nothing usable is in it. Later values are dropped first,
+    because even the reading of old share splits would otherwise depend on them."""
     d = pd.DataFrame(rows(path.read_bytes()))
     if d.empty: return None
     d.index = d.fbrq.str[:10]
     d = d[~d.index.duplicated()].sort_index()[["jjjz", "ljjz"]].apply(pd.to_numeric, errors="coerce").dropna()
-    d = d[(d.index >= FIRST) & (d.jjjz > 0)]
+    d = d[(d.index >= FIRST) & (d.index <= day) & (d.jjjz > 0)]
     return total_return(d.jjjz, d.ljjz) if len(d) > 1 else None
 
 
-def load():
-    """W for every downloaded fund. Kept in a cache until a file or the way of reading it changes."""
+def load(day):
+    """W for every downloaded fund, up to day. Kept in a cache until a file or the way of reading it changes."""
     files = sorted((HOME / "nav").glob("*.json")); cache = HOME / "table.pkl"
-    made = [len(files), version()]
+    made = [len(files), version(), day]
     if cache.exists() and cache.stat().st_mtime > max(f.stat().st_mtime for f in files):
         W = pd.read_pickle(cache)
         if W.attrs.get("made") == made: return W
-    W = table({f.stem: g for f in files if (g := growth(f)) is not None}); W.attrs["made"] = made; W.attrs["unusable"] = sorted({f.stem for f in files} - set(W.columns))
+    W = table({f.stem: g for f in files if (g := growth(f, day)) is not None}); W.attrs["made"] = made; W.attrs["unusable"] = sorted({f.stem for f in files} - set(W.columns))
     W.to_pickle(cache); return W
 
 
@@ -99,7 +100,7 @@ if __name__ == "__main__":
     managers = {c: m for c, x in zip(L.代码, L.经理_新浪.fillna("")) if (m := people(x))}
     U = one_class(U, a.codes)
     sure = set(U.代码[U.类型.fillna("").str.contains("偏股|股票型")])
-    W = load(); print("not usable:", *W.attrs["unusable"]); W = W[[c for c in W if c in set(U.代码)]]; print("funds", W.shape[1], "of", len(U), "days", W.index[0], W.index[-1]); (HOME / "result").mkdir(exist_ok=True)
+    W = load(a.day); print("not usable:", *W.attrs["unusable"]); W = W[[c for c in W if c in set(U.代码)]]; print("funds", W.shape[1], "of", len(U), "days", W.index[0], W.index[-1]); (HOME / "result").mkdir(exist_ok=True)
     for c in a.codes:
         if c not in W: print(c, "no values on file"); continue
         x = look(c, a.day, W, dict(zip(U.代码, U.名称)), managers, sure); (HOME / "result" / f"{c}.json").write_text(json.dumps(x, ensure_ascii=False, indent=1)); print(json.dumps(x, ensure_ascii=False, indent=1))

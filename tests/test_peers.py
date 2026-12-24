@@ -99,3 +99,12 @@ def test_one_share_class_for_each_fund(monkeypatch):
     monkeypatch.syspath_prepend(str(pathlib.Path(__file__).resolve().parents[1] / "scripts/equity")); import compare_peers as P
     U = pd.DataFrame({"代码": list("1234567"), "名称": ["甲混合C", "甲混合A/B", "乙股票D", "乙股票", "丙混合A", "丙混合C", "丁混合C"]})
     assert "".join(P.one_class(U, []).代码) == "2457" and "".join(P.one_class(U, ["6"]).代码) == "2467"
+
+
+def test_values_after_the_day_are_not_read(monkeypatch, tmp_path):
+    import json
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).resolve().parents[1] / "scripts/equity")); import compare_peers as P
+    monkeypatch.setattr(P, "HOME", tmp_path); (tmp_path / "nav").mkdir(); f = tmp_path / "nav/1.json"
+    save = lambda n, false: f.write_text(json.dumps({"result": {"data": {"data": [{"fbrq": d + " 00:00:00", "jjjz": str(v), "ljjz": str(v * (3 if d in false else 1))} for d, v in zip(DAYS[:n], W1)]}}}))
+    W1 = [round(float(x), 4) for x in grow(MARKET)]; day = DAYS[300]; save(301, ()); first = P.load(day)
+    save(len(DAYS), DAYS[301:]); (tmp_path / "table.pkl").unlink(); assert P.load(day).equals(first) and P.growth(f, day).index[-1] == day

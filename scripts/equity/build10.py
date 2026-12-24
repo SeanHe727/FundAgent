@@ -26,8 +26,8 @@ number = lambda x: None if x in ("-", "--", "") else float(x.replace(",", ""))
 
 
 def nav(c):
-    """Unit NAV, accumulated NAV and a total-return series. A step in accumulated minus unit NAV is a payout, reinvested on that day."""
-    d = pd.DataFrame(rows(saved(f"sina/{c}/nav.json"))); d["day"] = d.fbrq.str[:10]; d = d.drop_duplicates("day").set_index("day").sort_index(); u, a = d.jjjz.astype(float), d.ljjz.astype(float); paid = (a.diff() - u.diff()).round(4); paid = paid.where(paid.abs() > 0.00051, 0).fillna(0)
+    """Unit NAV, accumulated NAV and a total-return series, up to ASOF. A step in accumulated minus unit NAV is a payout, reinvested on that day."""
+    d = pd.DataFrame(rows(saved(f"sina/{c}/nav.json"))); d["day"] = d.fbrq.str[:10]; d = d.drop_duplicates("day").set_index("day").sort_index(); d = d[d.index <= ASOF]; u, a = d.jjjz.astype(float), d.ljjz.astype(float); paid = (a.diff() - u.diff()).round(4); paid = paid.where(paid.abs() > 0.00051, 0).fillna(0)
     return u, a, paid[paid != 0], ((u + paid) / u.shift()).fillna(1).cumprod()
 
 
@@ -39,7 +39,7 @@ def published(c):
     return out
 
 
-def other_fund(name):
+def other_fund(name, last):
     """Total return of another fund by its name, from the values fetched for the peer comparison; None when it is not there."""
     global CODE_OF
     if "CODE_OF" not in globals():
@@ -47,7 +47,7 @@ def other_fund(name):
         for x in (*L, U):
             for c, n in zip(x.代码, x.名称.fillna("")):
                 if (P.HOME / "nav" / f"{c}.json").exists(): CODE_OF[P.bare(n)] = c
-    c = CODE_OF.get(P.bare(name)); return P.growth(P.HOME / "nav" / f"{c}.json") if c else None
+    c = CODE_OF.get(P.bare(name)); return P.growth(P.HOME / "nav" / f"{c}.json", last) if c else None
 
 
 def holders(c, d, first):
@@ -145,7 +145,7 @@ def build(fund, dates, checks):
     for m in re.findall(r"mInfo\.php\?mid=(\d+)", text(saved(f"sina/{c}/JJGK.html"))):
         x = plain(text(saved(f"sina/{c}/manager_{m}.html"))).replace("&nbsp;", " ")
         if "简历" in x: n = re.search(r"基金经理 (\S+) 年龄", x); who[n[1] if n else m] = dict(简历=re.sub(r"\s*…… 详细&gt;&gt;\s*", "", x[x.index("简历 ") + 3:x.index("历史业绩")]).strip(), 任职记录=[dict(基金=p, 公司=o, 起=s0.replace("/", "-"), 止=e, 任期回报=g) for p, o, s0, e, g in re.findall(r"(?<=\s)(\S+) (\S+基金|\S+) \S+型 (20\d\d/\d\d/\d\d) *- *(至今|20\d\d/\d\d/\d\d) (-?[\d.]+%|--)", x[x.index("历史业绩"):])])
-    for w in who.values(): w["任职记录"] = terms(w["任职记录"], last, lambda n: total if P.bare(n) == P.bare(ab["基金简称"]) else other_fund(n))
+    for w in who.values(): w["任职记录"] = terms(w["任职记录"], last, lambda n: total if P.bare(n) == P.bare(ab["基金简称"]) else other_fund(n, last))
     own = {f"{d[:4]}{k}": rep[(d, k)]["基金经理持有本基金_万份区间"] for d, k in rep if k in ("H1", "FY")}
     bios = []
     for (d, k), r in sorted(rep.items()):
