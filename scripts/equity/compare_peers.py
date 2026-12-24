@@ -49,6 +49,26 @@ def bare(name):
     return re.sub(r"[A-Z](/[A-Z])*$", "", str(name).strip())
 
 
+def one_class(U, codes):
+    """One share class for each fund: the one asked for, else A (or A/B, or no letter), else the first."""
+    rest = U.名称.str.strip().map(lambda n: n[len(bare(n)):][:1]); order = pd.Series([0 if c in codes else 1 if r in ("", "A") else 2 for c, r in zip(U.代码, rest)], U.index).sort_values(kind="stable").index
+    twice = U.名称.map(bare)[order].duplicated()
+    return U[U.代码.isin(codes) | ~twice.reindex(U.index)]
+
+
+def for_packet(code, last):
+    """What the analyst gets from a saved result, or None if there is none for this day. The most alike funds are chosen on the last year,
+    so they are compared only over that year and the present manager's time; the whole pool covers every window."""
+    f = HOME / "result" / f"{code}.json"; x = json.loads(f.read_text()) if f.exists() else {}
+    if x.get("截止日") != last: return None
+    place = lambda t: t and {"共几只": t["共几只"], "中途消失": t["其中中途消失"], **{k: {**v, "名次": f"{v['名次']}/{t['共几只']}"} for k, v in t.items() if isinstance(v, dict)}}
+    near = x["最像的基金"]; like = [p["相似度"] for p in near]
+    return {"怎么挑的": "最像的基金：最近一年里，去掉大盘共同涨跌以后，每天涨跌最接近的主动股票基金，不看赚了多少；" + ("去掉了同一经理的其他基金" if isinstance(x["经理"], list) else "没有经理姓名，同一经理的其他基金可能还在里面"),
+            "怎么看": "名次 1 表示收益最高、回撤最小、波动最小；同类名单会随算法小变，名次看大致位置；中途消失的基金也算在内；名单只有有评级的基金，成立不到三年的多数不在",
+            "够像的基金数": x["挑选"].get("够像的基金"), "相似度": f"{min(like)} 到 {max(like)}" if like else LACK, "最像的十只": [f"{p['代码']} {p['名称']}" for p in near[:10]], **({"提醒": x["挑选"]["提醒"]} if "提醒" in x["挑选"] else {}),
+            "和最像的基金比": {k: place(v) for k, v in x["和最像的基金比"].items() if v and (k == "近1年" or "任期内" in k)} or LACK, "和全部主动股票基金比": {k: place(v) for k, v in x["和全部主动股票基金比"].items() if v}}
+
+
 def windows(code, last):
     back = lambda n: str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date())
     out = {f"近{n}年": back(n) for n in (1, 3, 5)}
@@ -70,7 +90,7 @@ if __name__ == "__main__":
     p = argparse.ArgumentParser(); p.add_argument("codes", nargs="+"); p.add_argument("--day", default=ASOF); a = p.parse_args()
     U = pd.read_csv(HOME / "universe.csv", dtype=str); L = pd.read_csv(sorted((S.ROOT / "data/equity/lists").glob("*/names.csv"))[-1], dtype=str)
     managers = {c: m for c, x in zip(L.代码, L.经理_新浪.fillna("")) if (m := people(x))}
-    U = U[U.代码.isin(a.codes) | ~(U.sort_values("代码", key=lambda x: ~x.isin(a.codes), kind="stable").名称.map(bare).duplicated().sort_index())]      # one share class for each fund
+    U = one_class(U, a.codes)
     sure = set(U.代码[U.类型.fillna("").str.contains("偏股|股票型")])
     W = load(); print("not usable:", *W.attrs["unusable"]); W = W[[c for c in W if c in set(U.代码)]]; print("funds", W.shape[1], "of", len(U), "days", W.index[0], W.index[-1]); (HOME / "result").mkdir(exist_ok=True)
     for c in a.codes:

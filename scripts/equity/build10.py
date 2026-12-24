@@ -4,7 +4,7 @@ Where Sina and the fund's own report give the same item, the report decides and 
 """
 import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
-import steady as S, report_text as R
+import steady as S, report_text as R, compare_peers as P
 from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_report_title
 from investment_agent.fund_facts import benchmark_returns, in_office, shares, size_class, style
 from investment_agent.holding_risk import after_holding, common_days, risk
@@ -200,7 +200,7 @@ def build(fund, dates, checks):
         iv = pd.DataFrame([dict(date=d, **json.loads(p)) for d, p in con.execute("select report_date,payload from records where dataset='industry_value' and fund=? and report_date<=? order by 1", (SECTOR[name], last))]); s_ = index(SECTOR[name]); val = {"行业": name, "占净值%": w, "区间收益率%": {n: span(s_, d, last) for n, d in per.items()} if len(s_) else LACK, "估值": LACK}
         if len(iv): val["估值"] = {"日期": iv.date.iloc[-1], "市盈率": iv.pe.iloc[-1], "市净率": iv.pb.iloc[-1], "市盈率分位%": r2((iv.pe <= iv.pe.iloc[-1]).mean() * 100), "市净率分位%": r2((iv.pb <= iv.pb.iloc[-1]).mean() * 100), "月末个数": len(iv)}
         main.append(val)
-    write(8, "同类和大盘背景", 指数区间收益率={k: {n: span(v, d, last) for n, d in per.items()} for k, v in IX.items()}, A股前三大行业=main or LACK, 同类基金中位数=LACK, 同类排名=LACK, 原因="同类基金的数据还没取", 来源="中证、国证、申万")
+    write(8, "同类和大盘背景", 指数区间收益率={k: {n: span(v, d, last) for n, d in per.items()} for k, v in IX.items()}, A股前三大行业=main or LACK, 同类比较=(peers := P.for_packet(c, last)) or LACK, 来源="中证、国证、申万" + ("；同类由程序按新浪净值计算" if peers else ""))
     # 9
     good = lambda k: [f for f in firms if isinstance(f[k], dict) and f[k]["数值"] and f[k]["数值"] > 0]; mean = lambda k: {"数值": r2(sum(f["占净值%"] for f in good(k)) / sum(f["占净值%"] / f[k]["数值"] for f in good(k))) if good(k) else LACK, "覆盖占净值%": r2(sum(f["占净值%"] for f in good(k))), "未计入": [f["名称"] for f in firms if f not in good(k)]}
     Z = pd.DataFrame({"fund": total, **{k: IX[k] for k in ("沪深300", "国证成长", "国证价值")}}).dropna(); W = Z[Z.index >= per[list(per)[1]]].pct_change().dropna(); X = np.c_[np.ones(len(W)), W.iloc[:, 1:]]; b = np.linalg.lstsq(X, W.fund, rcond=None)[0]

@@ -66,7 +66,8 @@ def window(W, start, last):
 
 def jumped(W, start, last):
     """Codes left out of a window because of an impossible daily move."""
-    x = W[(W.index >= start) & (W.index <= last)].pct_change(fill_method=None).abs() > JUMP
+    before = W.index[W.index < start]
+    x = W[(W.index >= (before[-1] if len(before) else start)) & (W.index <= last)].pct_change(fill_method=None).abs() > JUMP
     return sorted(x.columns[x.any()])
 
 

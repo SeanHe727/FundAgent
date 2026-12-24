@@ -1,3 +1,5 @@
+import pathlib
+
 import numpy as np, pandas as pd, pytest
 
 from investment_agent.peers import compare, equity_like, similar, standing, table, total_return
@@ -79,3 +81,9 @@ def test_bond_like_funds_are_not_equity(W): assert "BOND" not in equity_like(W.p
 
 
 def test_a_quiet_fund_that_must_hold_shares_stays(W): assert "BOND" in equity_like(W.pct_change(fill_method=None).iloc[-200:], ["BOND", "T1", "T2"])
+
+
+def test_one_share_class_for_each_fund(monkeypatch):
+    monkeypatch.syspath_prepend(str(pathlib.Path(__file__).resolve().parents[1] / "scripts/equity")); import compare_peers as P
+    U = pd.DataFrame({"代码": list("1234567"), "名称": ["甲混合C", "甲混合A/B", "乙股票D", "乙股票", "丙混合A", "丙混合C", "丁混合C"]})
+    assert "".join(P.one_class(U, []).代码) == "2457" and "".join(P.one_class(U, ["6"]).代码) == "2467"

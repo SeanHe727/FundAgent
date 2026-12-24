@@ -85,7 +85,7 @@ def gaps(code, day, blocks):
     c = b4["完整持仓的公司特征"]["公司大小"]["覆盖占净值%"]; out.append(f"完整持仓里，有公司资料的只占净资产 {c}%，其余公司没有财务和估值")
     x = [f["名称"] for f in b5["公司"] if lack(f["财务"])]
     if x: out.append(f"前十大里没有财务的公司：{'、'.join(x)}")
-    if lack(b8["同类基金中位数"]): out.append("同类基金的收益、风险和排名")
+    if lack(b8.get("同类比较")): out.append("同类基金的收益、风险和排名")
     return out
 
 
