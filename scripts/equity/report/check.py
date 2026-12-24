@@ -3,25 +3,9 @@ import json, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from prepare import NAMES, ROOT, dumps, prepare
-OUT = ROOT / "data/equity/reports"; UNIT = {"万亿": 1e12, "千亿": 1e11, "百亿": 1e10, "亿": 1e8, "千万": 1e7, "百万": 1e6, "万": 1e4}; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
+from signs import UNIT, matches, numbers, sign_fits, tidy
+OUT = ROOT / "data/equity/reports"; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
 SKIP = [r"〔[^〕]*〕", r"20\d\d ?[年/-] ?\d{1,2} ?[月/-] ?\d{1,2} ?日?", r"20\d\d ?年? ?(?:Q[1-4]|H[12]|FY)", r"20\d\d ?(?:年|至|到|—|-|~)", r"\d{1,2} ?月(?: ?\d{1,2} ?日)?", r"(?:中证|沪深|国证|上证|科创|创业板|深证|中证A|A) ?\d+", r"(?<!\d)\d{6}(?!\d)", r"R\d+", r"近 ?\d+ ?[年个]", r"第 ?\d+", r"前 ?\d+ ?(?:大|名|只|家)", r"(?m)^\s*\d+[.、]", r"\d+ ?个?季度", r"[Tt]\+\d"]
-
-
-def numbers(x):
-    """Every number in a block, in text too."""
-    if isinstance(x, bool) or x is None: return []
-    if isinstance(x, (int, float)): return [abs(float(x))]
-    if isinstance(x, dict): return [n for k, v in x.items() if k != "代码" for n in numbers(v)]
-    if isinstance(x, list): return [n for v in x for n in numbers(v)]
-    out = []
-    for m in re.finditer(r"\d[\d,]*(?:\.\d+)?", str(x)):
-        v = float(m[0].replace(",", "") or 0); u = re.match(r" ?(万亿|千亿|百亿|亿|千万|百万|万)", str(x)[m.end():]); out += [v] + ([v * UNIT[u[1]]] if u else [])
-    return out
-
-
-def found(v, digits, unit, pool):
-    """Equal after rounding to the digits printed."""
-    return any(abs(n / unit - v) <= .5 * 10 ** -digits + 1e-9 * max(1, v) for n in pool)
 
 
 def periods(s):
@@ -50,12 +34,14 @@ def check(code):
                 for c in ref: ids |= {n for n, t in NAMES.items() if t in c} | ({int(x) for x in re.findall(r"(?:^|[；;、,，和] ?)(\d)(?= ?[\u4e00-\u9fff、，,；;]|$)", c)} & set(NAMES)) | ({"flags"} if "红旗" in c else set())
                 for m in re.finditer(r"(20\d\d) ?[年-] ?(\d{1,2}) ?[月-] ?(\d{1,2})", s):
                     if f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}" > p["day"]: later.append(dict(部分=part, 日期=m[0], 原句=s.strip()))
-                clean = s
+                clean = tidy(s)
                 for k in SKIP: clean = re.sub(k, lambda m: "□" * len(m[0]), clean)
                 for m in re.finditer(NUM, clean):
                     raw = m[0].lstrip("-").replace(",", ""); v = float(raw); u = re.match(r" ?(万亿|千亿|百亿|亿|千万|百万|万)", clean[m.end():]); unit = UNIT[u[1]] if u else 1; digits = len(raw.split(".")[1]) if "." in raw else 0; total += 1
-                    fits = lambda k: found(v, digits, unit, pools[k]) or (unit > 1 and found(v, digits, 1, pools[k]))
-                    if any(fits(k) for k in ids): continue
+                    fits = lambda k: matches(v, digits, unit, pools[k]) + (matches(v, digits, 1, pools[k]) if unit > 1 else [])
+                    if same := [n for k in ids for n in fits(k)]:
+                        if not sign_fits(clean, m.start(), m.end(), same): bad_n.append(dict(种类="正负号不对", 部分=part, 数字=m[0] + (u[1] if u else ""), 引用=ref, 别的块里有=[], 原句=s.strip()))
+                        continue
                     other = [k for k in pools if fits(k)]; bad_n.append(dict(种类="资料里找不到" if not other else "没写引用，资料里有" if not ref else "引用的块里没有，别的块有", 部分=part, 数字=m[0] + (u[1] if u else ""), 引用=ref, 别的块里有=other, 原句=s.strip()))
     f = {x["id"]: x["status"] for x in r["red_flags"]}; order = [x["id"] for x in r["red_flags"]]; differ = {k: (v["结果"], f.get(k)) for k, v in p["flags"].items() if f.get(k) != v["结果"]}
     cap = 0 if any(f.get(k) == "有" for k in ("R1", "R2", "R3")) else 1 if any(f.get(k) == "有" for k in ("R4", "R5", "R6")) else 2
