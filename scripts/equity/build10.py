@@ -6,7 +6,7 @@ import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
 import steady as S, report_text as R, compare_peers as P
 from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_report_title
-from investment_agent.fund_facts import benchmark_returns, in_office, shares, size_class, style
+from investment_agent.fund_facts import benchmark_returns, in_office, shares, size_class, style, terms
 from investment_agent.holding_risk import after_holding, common_days, risk
 from select10 import ASOF, text, plain, rows, about, share
 LACK = "缺"; OUT = S.HOME / "packets_v3"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
@@ -37,6 +37,14 @@ def published(c):
     for r in sorted(rows(saved(f"sina/{c}/notices.json")), key=lambda r: r["fbsj"]):
         if k := parse_report_title(r["title"]): out.setdefault(k, r["fbsj"][:10])
     return out
+
+
+def other_fund(name):
+    """Total return of another fund by its name, from the values fetched for the peer comparison; None when it is not there."""
+    global CODE_OF
+    if "CODE_OF" not in globals():
+        U = pd.read_csv(P.HOME / "universe.csv", dtype=str) if (P.HOME / "universe.csv").exists() else pd.DataFrame({"代码": [], "名称": []}); CODE_OF = {**{P.bare(n): c for c, n in zip(U.代码, U.名称)}, **dict(zip(U.名称, U.代码))}
+    f = P.HOME / "nav" / f"{CODE_OF.get(name) or CODE_OF.get(P.bare(name))}.json"; return P.growth(f) if f.exists() else None
 
 
 def holders(c, d, first):
@@ -126,18 +134,19 @@ def build(fund, dates, checks):
     bench = []
     for (d, k), r in sorted(rep.items()):
         if r["业绩比较基准"] and (not bench or bench[-1]["基准"] != r["业绩比较基准"].rstrip("。")): bench.append({"首见于报告": f"{d[:4]}{k}", "公布日期": when(d, k), "基准": r["业绩比较基准"].rstrip("。")})
-    notes = [{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if "业绩比较基准" in r["title"]]
-    write(1, "基金档案", 名称=ab["基金简称"], 全称=ab["基金全称"], 代码=c, 抽样类型=fund["type"], 新浪二级分类=ab.get("二级分类"), 成立日期=ab["成立日期"], 最后净值日=u.index[-1], 管理人=ab["基金管理人"], 投资目标=ab.get("投资目标"), 投资范围=ab.get("投资范围"), 业绩比较基准=bench or LACK, 新浪现在的基准=ab.get("基金比较基准"), 基准变更公告=notes, 分红=[{"日期": d, "每份": v} for d, v in paid.items() if d >= "2020"] or "2020 年以来没有", 费率=body(c, "JJFL") or LACK, 公布日期="费率是取得当日的快照", 来源=f"新浪基金页面，{DAY}；基金报告原文（同花顺）")
+    notes = [{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if "业绩比较基准" in r["title"] and r["fbsj"][:10] <= last]
+    write(1, "基金档案", 名称=ab["基金简称"], 全称=ab["基金全称"], 代码=c, 基金类型=fund["type"], 新浪二级分类=ab.get("二级分类"), 成立日期=ab["成立日期"], 最后净值日=u.index[-1], 管理人=ab["基金管理人"], 投资目标=ab.get("投资目标"), 投资范围=ab.get("投资范围"), 业绩比较基准=bench or LACK, 新浪现在的基准=ab.get("基金比较基准"), 基准变更公告=notes, 分红=[{"日期": d, "每份": v} for d, v in paid.items() if d >= "2020"] or "2020 年以来没有", 费率=body(c, "JJFL") or LACK, 公布日期="费率是取得当日的快照", 来源=f"新浪基金页面，{DAY}；基金报告原文（同花顺）")
     # 2
     who = {}
     for m in re.findall(r"mInfo\.php\?mid=(\d+)", text(saved(f"sina/{c}/JJGK.html"))):
         x = plain(text(saved(f"sina/{c}/manager_{m}.html"))).replace("&nbsp;", " ")
         if "简历" in x: n = re.search(r"基金经理 (\S+) 年龄", x); who[n[1] if n else m] = dict(简历=re.sub(r"\s*…… 详细&gt;&gt;\s*", "", x[x.index("简历 ") + 3:x.index("历史业绩")]).strip(), 任职记录=[dict(基金=p, 公司=o, 起=s0.replace("/", "-"), 止=e, 任期回报=g) for p, o, s0, e, g in re.findall(r"(?<=\s)(\S+) (\S+基金|\S+) \S+型 (20\d\d/\d\d/\d\d) *- *(至今|20\d\d/\d\d/\d\d) (-?[\d.]+%|--)", x[x.index("历史业绩"):])])
+    for w in who.values(): w["任职记录"] = terms(w["任职记录"], last, lambda n: total if P.bare(n) == P.bare(ab["基金简称"]) else other_fund(n))
     own = {f"{d[:4]}{k}": rep[(d, k)]["基金经理持有本基金_万份区间"] for d, k in rep if k in ("H1", "FY")}
     bios = []
     for (d, k), r in sorted(rep.items()):
         if r["经理简介"]: bios.append({"报告": f"{d[:4]}{k}", "公布日期": when(d, k), "原文": r["经理简介"]})
-    write(2, "基金经理", 现任=who or LACK, 最近一份报告里的简介=bios[-1] if bios else LACK, 最早一份报告里的简介=bios[0] if bios else LACK, 任期回报说明="任职记录里的任期回报是新浪的数字；本基金以“业绩和风险”里的现任经理任期内为准", 变更公告=[{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if re.search("基金经理", r["title"]) and re.search("变更|增聘|离任|解聘|调整|增加", r["title"])], 基金经理持有本基金_万份区间=own or LACK, 历任任期=LACK, 原因="新浪没有本基金的历任经理表，只有现任经理的任职记录和变更公告标题", 来源=f"新浪，{DAY}；基金报告原文")
+    write(2, "基金经理", 现任=who or LACK, 最近一份报告里的简介=bios[-1] if bios else LACK, 最早一份报告里的简介=bios[0] if bios else LACK, 任期回报说明=f"已结束的任期是新浪的数字；至今的由程序用净值算到 {last}，电脑里没有净值的写缺", 变更公告=[{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if r["fbsj"][:10] <= last and re.search("基金经理", r["title"]) and re.search("变更|增聘|离任|解聘|调整|增加", r["title"])], 基金经理持有本基金_万份区间=own or LACK, 历任任期=LACK, 原因="新浪没有本基金的历任经理表，只有现任经理的任职记录和变更公告标题", 来源=f"新浪，{DAY}；基金报告原文")
     # 3
     per = {"近1年": "2025-12-22", "近3年": "2023-12-22", "近5年": "2021-12-22"} if not gone else {f"近{n}年": str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date()) for n in (1, 3, 5)}
     buy = max(list(per.values())[-1], total.index[0]); same = {k: v[v.index <= last] for k, v in common_days({"基金": total, **{k: IX[k] for k in COMPARE}}).items()}      # same purchase days for the fund and the indices

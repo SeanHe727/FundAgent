@@ -1,5 +1,6 @@
 """Small facts about a fund, worked out from data already at hand. Nothing here reads files or the network."""
 import re
+from datetime import date, timedelta
 
 BIG, SMALL, ENOUGH = 500, 100, 50      # market value in 亿元; only for telling big, middle and small companies apart. ENOUGH: below this share of net assets nothing is said about the whole fund
 
@@ -58,3 +59,20 @@ def in_office(bio, names=()):
     if len(at) != len(names) or len(x) != len(names): return []
     got = {n: next(((d, y) for p, d, y in x if a < p and (i + 1 == len(at) or p < at[i + 1][0])), None) for i, (a, n) in enumerate(at)}
     return [(n, *got[n]) for n in names] if all(got.values()) else []
+
+
+def terms(records, last, series):
+    """A manager's record as it stood on the last day. The website's return of a job still held runs to the day the page was fetched, so it
+    is replaced by our own up to the last day, 缺 when the fund's values are not on file. Finished jobs keep the website's figure.
+    records: dicts with 基金, 起, 止, 任期回报. series: name -> total return by day, or None. The base is the last value before the first day, as elsewhere."""
+    out = []
+    for r in records:
+        r = {**r, "止": r["止"].replace("/", "-")}
+        if r["起"] > last: continue
+        if r["止"] == "至今" or r["止"] > last:
+            s = series(r["基金"]); s = None if s is None else s[s.index <= last]; r = {**r, "止": "至今", "任期回报": "缺"}
+            if s is not None and len(s) > 1:
+                before = s[s.index < r["起"]]; new = s.index[0] <= (date.fromisoformat(r["起"]) + timedelta(days=15)).isoformat()      # in office before the first value of a new fund
+                if len(before) or new: r["任期回报"] = f"{(s.iloc[-1] / (before.iloc[-1] if len(before) else s.iloc[0]) - 1) * 100:.2f}%"; r["算到"] = s.index[-1]
+        out.append(r)
+    return out

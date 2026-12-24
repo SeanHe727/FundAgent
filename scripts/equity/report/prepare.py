@@ -102,12 +102,12 @@ def prepare(code, everything=False):
         blocks[4]["买入前二十"][h], blocks[4]["卖出前二十"][h] = both[:cut], both[cut:]; changes.append(f"{h} 买卖名单分开：买入 {cut} 只，卖出 {len(both) - cut} 只（原资料全放在买入里），已和报告原文核对")
     for f in blocks[5]["公司"]:
         if isinstance(f["股价_后复权"], dict): p = B.price(f["代码"]); f["股价_后复权"]["最后交易日"] = p.index[p.index <= day][-1]
-    changes.append(f"股价涨跌本来就算到 {day}，只把标注的最后交易日改对"); blocks[1]["费率取得日期"] = TAKEN; blocks[1]["新浪现在的基准取得日期"] = TAKEN; blocks[2]["现任经理和任期回报取得日期"] = TAKEN; changes.append("费率、新浪现在的基准、现任经理和任期回报注明取得日期")
+    changes.append(f"股价涨跌本来就算到 {day}，只把标注的最后交易日改对"); blocks[1]["费率取得日期"] = TAKEN; blocks[1]["新浪现在的基准取得日期"] = TAKEN; blocks[2]["现任经理名单取得日期"] = TAKEN; changes.append("费率、新浪现在的基准、现任经理名单注明取得日期")
     late = []      # nothing published after the analysis date, block by block
     def walk(x, path):
         if isinstance(x, dict):
             for k, v in x.items():
-                if k in ("公布日期", "日期", "最后交易日", "最后净值日") and isinstance(v, str) and (m := re.fullmatch(r"(\d{4})-?(\d\d)-?(\d\d)", v)) and "-".join(m.groups()) > day: late.append((path + "/" + k, v))
+                if k in ("公布日期", "日期", "最后交易日", "最后净值日", "算到") and isinstance(v, str) and (m := re.fullmatch(r"(\d{4})-?(\d\d)-?(\d\d)", v)) and "-".join(m.groups()) > day: late.append((path + "/" + k, v))
                 if re.fullmatch(r"\d{4}-\d\d-\d\d", k) and k > day: late.append((path, k))
                 walk(v, path + "/" + k)
         elif isinstance(x, list): [walk(v, path) for v in x]

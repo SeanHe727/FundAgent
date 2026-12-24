@@ -1,6 +1,6 @@
-import pytest
+import pandas as pd, pytest
 
-from investment_agent.fund_facts import audit_opinion, benchmark_returns, in_office, shares, size_class, style, weighted_median
+from investment_agent.fund_facts import audit_opinion, benchmark_returns, in_office, shares, size_class, style, terms, weighted_median
 
 
 def test_first_table_and_third_column():
@@ -49,3 +49,9 @@ def test_managers_who_left_are_not_serving(): assert in_office("甲乙 2024 年1
 
 def test_no_median_when_less_than_half_is_known():
     x = style([{"占净值": 20, "市值": 800, "市盈率": 30.0, "市净率": 2.0, "营收增长": 5.0, "利润增长": 5.0}]); assert "不给" in x["市盈率"]["中位数"] and "不给" in x["公司大小"]["分布"]
+
+
+def test_a_job_still_held_is_counted_only_up_to_the_last_day():
+    s = pd.Series([1.0, 1.1, 1.21, 9.0], ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]); job = lambda f, a, b: {"基金": f, "公司": "x", "起": a, "止": b, "任期回报": "700%"}
+    got = terms([job("甲", "2026-01-06", "至今"), job("甲", "2026-01-02", "至今"), job("乙", "2026-01-06", "至今"), job("甲", "2020-01-01", "2025/01/01"), job("甲", "2026-01-06", "2026/01/08"), job("甲", "2026-01-08", "至今"), job("甲", "2025-06-01", "至今")], "2026-01-07", lambda n: s if n == "甲" else None)
+    assert [(r["止"], r["任期回报"], r.get("算到")) for r in got] == [("至今", "21.00%", "2026-01-07"), ("至今", "21.00%", "2026-01-07"), ("至今", "缺", None), ("2025-01-01", "700%", None), ("至今", "21.00%", "2026-01-07"), ("至今", "缺", None)]
