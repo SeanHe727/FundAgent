@@ -1,9 +1,10 @@
 """Write one report per fund with DeepSeek, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD CODE [...]
+    write.py RUN --data VERSION --budget USD [--settle] CODE [...]
 
 One call per fund; a second only after a network error, a cut-off or an unreadable answer. Never rewrites because of content. Keeps
-everything in data/equity/runs/RUN/CODE/ and never overwrites a report. Nothing is sent when the worst case would pass the budget."""
+everything in data/equity/runs/RUN/CODE/ and never overwrites a report. Nothing is sent when the worst case would pass the budget.
+The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
 from pathlib import Path
 from typing import Literal
@@ -92,7 +93,9 @@ async def main(ready, budget, **kw):
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent)); from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
-    OUT = RUNS / a.run; asyncio.run(main([load(a.data, c) | {"program": program} for c in a.codes], a.budget))
+    OUT = RUNS / a.run; ready = [load(a.data, c) | {"program": program} for c in a.codes]
+    if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
+    asyncio.run(main(ready, a.budget))
