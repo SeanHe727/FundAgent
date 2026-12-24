@@ -1,10 +1,9 @@
-"""Check finished reports against what the analyst was given. Records only, changes nothing. Usage: check.py CODE [...] -> data/equity/reports/CODE/check.json"""
+"""Check finished reports against what the analyst was given: the input saved with the report, never the data as it is now. Records only, changes nothing. Usage: check.py CODE [...] -> data/equity/reports/CODE/check.json"""
 import json, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from prepare import NAMES, ROOT, dumps, prepare
 from signs import UNIT, matches, numbers, sign_fits, tidy
-OUT = ROOT / "data/equity/reports"; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
+ROOT = Path(__file__).resolve().parents[3]; OUT = ROOT / "data/equity/reports"; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
 SKIP = [r"〔[^〕]*〕", r"20\d\d ?[年/-] ?\d{1,2} ?[月/-] ?\d{1,2} ?日?", r"20\d\d ?年? ?(?:Q[1-4]|H[12]|FY)", r"20\d\d ?(?:年|至|到|—|-|~)", r"\d{1,2} ?月(?: ?\d{1,2} ?日)?", r"(?:中证|沪深|国证|上证|科创|创业板|深证|中证A) ?\d+", r"(?<![\u4e00-\u9fffA-Za-z])A ?\d+(?![\d.]| ?[%％])", r"(?<!\d)\d{6}(?!\d)", r"R\d+", r"近 ?\d+ ?[年个]", r"第 ?\d+", r"前 ?\d+ ?(?:大|名|只|家)", r"(?m)^\s*\d+[.、]", r"\d+ ?个?季度", r"[Tt]\+\d"]
 
 
@@ -16,9 +15,16 @@ def periods(s):
     return out
 
 
+def given(folder):
+    """(analysis date, block names, blocks, red flags found by code), as saved when the report was written."""
+    t = (folder / "input.txt").read_text(); got = re.findall(r"(?m)^【(\d+) (.+?)】\n(.+)$", t)
+    return re.match(r"分析日期：(\S+)", t)[1], {int(n): name for n, name, _ in got}, {int(n): json.loads(x) for n, _, x in got}, json.loads((folder / "flags_by_code.json").read_text())
+
+
 def check(code):
-    p = prepare(code); meta = json.loads((OUT / code / "result.json").read_text()); r = meta["report"]; blocks = p["blocks"]; pools = {n: numbers(b) for n, b in blocks.items()}; pools["flags"] = numbers(p["flags"]); text = {n: dumps(b) for n, b in blocks.items()}; bad_n, bad_c, later, total, cites = [], [], [], 0, 0
-    for part in ("summary", "chapter1", "chapter2", "chapter3", "chapter4", "chapter5", "main_reasons", "clues"):
+    day, NAMES, blocks, code_flags = given(OUT / code); meta = json.loads((OUT / code / "result.json").read_text()); r = meta["report"]; pools = {n: numbers(b) for n, b in blocks.items()}; pools["flags"] = numbers(code_flags); text = {n: json.dumps(b, ensure_ascii=False, separators=(",", ":")) for n, b in blocks.items()}; bad_n, bad_c, later, total, cites = [], [], [], 0, 0
+    for part in ("summary", "chapter1", "chapter2", "chapter3", "chapter4", "chapter5", "conclusion", "main_reasons", "clues"):
+        if part not in r: continue      # reports written with the first skill have no conclusion, later ones no clues
         body = r[part] if isinstance(r[part], str) else "\n".join(r[part])
         for para in re.split(r"\n+", body):
             sents = [s for s in re.findall(r"[^。！？]*(?:[。！？](?:〔[^〕]*〕)*|$)", para) if s.strip()]; own = [re.findall(r"〔([^〕]*)〕", s) for s in sents]
@@ -33,7 +39,7 @@ def check(code):
                         if hit and not any(f in text[n] for n in hit for f in forms): bad_c.append(dict(部分=part, 引用=c, 问题=f"这个资料块里没有 {label}", 原句=s.strip()))
                 for c in ref: ids |= {n for n, t in NAMES.items() if t in c} | ({int(x) for x in re.findall(r"(?:^|[；;、,，和] ?)(\d)(?= ?[\u4e00-\u9fff、，,；;]|$)", c)} & set(NAMES)) | ({"flags"} if "红旗" in c else set())
                 for m in re.finditer(r"(20\d\d) ?[年-] ?(\d{1,2}) ?[月-] ?(\d{1,2})", s):
-                    if f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}" > p["day"]: later.append(dict(部分=part, 日期=m[0], 原句=s.strip()))
+                    if f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}" > day: later.append(dict(部分=part, 日期=m[0], 原句=s.strip()))
                 clean = tidy(s)
                 for k in SKIP: clean = re.sub(k, lambda m: "□" * len(m[0]), clean)
                 for m in re.finditer(NUM, clean):
@@ -43,10 +49,11 @@ def check(code):
                         if not sign_fits(clean, m.start(), m.end(), same): bad_n.append(dict(种类="正负号不对", 部分=part, 数字=m[0] + (u[1] if u else ""), 引用=ref, 别的块里有=[], 原句=s.strip()))
                         continue
                     other = [k for k in pools if fits(k)]; bad_n.append(dict(种类="资料里找不到" if not other else "没写引用，资料里有" if not ref else "引用的块里没有，别的块有", 部分=part, 数字=m[0] + (u[1] if u else ""), 引用=ref, 别的块里有=other, 原句=s.strip()))
-    f = {x["id"]: x["status"] for x in r["red_flags"]}; order = [x["id"] for x in r["red_flags"]]; differ = {k: (v["结果"], f.get(k)) for k, v in p["flags"].items() if f.get(k) != v["结果"]}
-    cap = 0 if any(f.get(k) == "有" for k in ("R1", "R2", "R3")) else 1 if any(f.get(k) == "有" for k in ("R4", "R5", "R6")) else 2
-    whole = "".join(r[f"chapter{i}"] for i in range(1, 6)); size = len(re.sub(r"〔[^〕]*〕|\s", "", whole))
-    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=order == [f"R{i}" for i in range(1, 13)], 和程序查的红旗不同=differ, 空的部分=[k for k in ("summary", *(f"chapter{i}" for i in range(1, 6)), "main_reasons") if not r[k]], 正文字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的数字=total, 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
+    f = {x["id"]: x["status"] for x in r["red_flags"]}; order = [x["id"] for x in r["red_flags"]]; differ = {k: (v["结果"], f.get(k)) for k, v in code_flags.items() if f.get(k) != v["结果"]}
+    on = lambda k: f.get(k) == "有" or code_flags.get(k, {}).get("结果") == "有"      # denying a flag that code found does not lift the limit
+    cap = 0 if any(map(on, ("R1", "R2", "R3"))) else 1 if any(map(on, ("R4", "R5", "R6"))) else 2
+    whole = "".join(r[f"chapter{i}"] for i in range(1, 6)) + r.get("conclusion", ""); size = len(re.sub(r"〔[^〕]*〕|\s", "", whole))
+    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=order == [f"R{i}" for i in range(1, 13)], 和程序查的红旗不同=differ, 空的部分=[k for k in ("summary", *(f"chapter{i}" for i in range(1, 6)), "conclusion", "main_reasons") if k in r and not r[k]], 正文字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的数字=total, 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
     (OUT / code / "check.json").write_text(json.dumps(out, ensure_ascii=False, indent=1)); return out
 
 

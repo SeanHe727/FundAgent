@@ -21,7 +21,7 @@ def test_fall_written_as_a_fall(sentence): assert ok(sentence, "37.57", [-37.57]
 def test_fall_written_as_a_gain_is_found(sentence): assert not ok(sentence, "37.57", [-37.57])
 
 
-@pytest.mark.parametrize("sentence,right", [("近一年收益 20.15%。", True), ("近一年涨了 20.15%。", True), ("近一年收益 +20.15%。", True), ("近一年收益 -20.15%。", False), ("近一年下跌 20.15%。", False),
+@pytest.mark.parametrize("sentence,right", [("近一年收益 20.15%。", True), ("近一年涨了 20.15%。", True), ("近一年收益 +20.15%。", True), ("近一年收益 -20.15%。", False), ("近一年下跌 20.15%。", False), ("收益率为负20.15%。", False), ("收益率为负 20.15%。", False), ("收益是负的20.15%。", False), ("收益倒退20.15%。", False), ("现金占比低于 20.15%。", True),
                                             ("前十大占比从高位下降到 20.15%。", True), ("费率区间是 10%-20.15%。", True)])
 def test_gain(sentence, right): assert ok(sentence, "20.15", [20.15]) is right
 

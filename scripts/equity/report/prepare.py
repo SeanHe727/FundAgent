@@ -1,4 +1,4 @@
-"""Build what the analyst reads for one fund: analysis date, red flags already checked by code, and all nine blocks in full. Offline; the packets are never changed.
+"""Build what the analyst reads for one fund: analysis date, red flags already checked by code, and eight of the nine blocks in full (not the manager's own words). Offline; the packets are never changed.
 
 Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken."""
 import json, re, sys
@@ -44,7 +44,7 @@ def flags(code, day, blocks):
     hit = [s for s in starts if season[s] < -15]; fresh = [y for y in years if y < 2]
     put("R9", "没查到" if not known or len(years) != len(people) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，当季基金收益 {season[s]:.2f}%" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
     # R7
-    notes = notices(code); x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
+    notes = [n for n in notices(code) if n[0] <= day]; x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
     # R8
     old = f"{int(q[:4]) - 1}{q[4:]}"; r = size[q] / size[old]; put("R8", "有" if r >= 2 else "没有", f"{old} {size[old] / 1e4:,.0f} 万元，{q} {size[q] / 1e4:,.0f} 万元", "7 规模和持有人")
     # R10
@@ -58,7 +58,7 @@ def flags(code, day, blocks):
     return out
 
 
-def prepare(code):
+def prepare(code, everything=False):
     blocks = {n: json.loads((TEN / f"packets/{code}/{n}_{t}.json").read_text()) for n, t in NAMES.items()}; day = blocks[1]["截止日"]; changes = []
     h = blocks[4]["最近一次完整持仓"]["季度末"]; both = blocks[4]["买入前二十"][h]
     if both and not blocks[4]["卖出前二十"][h]:
@@ -81,7 +81,9 @@ def prepare(code):
     for n, b in blocks.items(): walk(b, str(n))
     assert not late, late
     red = flags(code, day, blocks)
-    text = f"分析日期：{day}\n基金：{blocks[1]['名称']}（{code}）\n\n程序已经查过的红旗：\n{dumps(red)}\n\n以下是全部 9 块资料。\n" + "\n".join(f"\n【{n} {NAMES[n]}】\n{dumps(b)}" for n, b in blocks.items())
+    # The first version of the skill reads neither the manager's own words nor the regression, so the analyst does not get them.
+    if not everything: del blocks[6]; blocks[9].pop("日收益回归", None); changes.append("不给经理原话和日收益回归")
+    text = f"分析日期：{day}\n基金：{blocks[1]['名称']}（{code}）\n\n程序已经查过的红旗：\n{dumps(red)}\n\n以下是 {len(blocks)} 块资料。\n" + "\n".join(f"\n【{n} {NAMES[n]}】\n{dumps(b)}" for n, b in blocks.items())
     return dict(code=code, name=blocks[1]["名称"], day=day, blocks=blocks, flags=red, changes=changes, text=text)
 
 

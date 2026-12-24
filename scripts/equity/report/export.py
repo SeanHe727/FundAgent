@@ -58,7 +58,7 @@ def pretty(x, pad=""):
 
 
 for code, short in zip(sys.argv[1::2], sys.argv[2::2]):
-    p = P.prepare(code); b = p["blocks"]; out = P.ROOT / f"exports/{code}"; assert not out.exists(), f"{out} exists"
+    p = P.prepare(code, everything=True); b = p["blocks"]; out = P.ROOT / f"exports/{code}"; assert not out.exists(), f"{out} exists"
     pdfs = sorted((P.TEN / f"raw/ths/{code}").glob("*.pdf")); folder = out / "基金定期报告PDF"; folder.mkdir(parents=True)
     tops = sorted(x["季度末"] for x in b[4]["每季前十大"]); docs = [x["报告"] for x in b[6]["内容"]]; money = sorted({y["报告期"] for f in b[5]["公司"] for y in f["财务"]}); size = sorted(b[7]["全基金净资产_元"]); held = sorted(x["报告期"] for x in b[7]["持有人结构"]); months = b[8]["第一大行业估值"]["月末个数"]
     new = "、".join(f["名称"] for f in b[5]["公司"] if f["股价_后复权"]["近1年%"] in (None, "缺"))

@@ -9,12 +9,17 @@ days = lambda a, b: (pd.Timestamp(b) - pd.Timestamp(a)).days
 
 def risk(s, start):
     """Swings and the worst fall from start on. Recovered = back to the earlier high; if it never got back, how far below it is now."""
-    x = s[s.index >= start]; dd = x / x.cummax() - 1; low = dd.idxmin(); peak = x[:low].idxmax()
+    x = s[s.index >= start]; dd = x / x.cummax() - 1; low = dd.idxmin(); peak = dd[:low][dd[:low] >= 0].index[-1]      # the last day at the high, when it was reached more than once
     out = {"年化波动%": r2(x.pct_change().dropna().std() * 252**.5 * 100), "最大回撤%": r2(dd.min() * 100), "回撤最低日": low, "回撤前高点": peak}
     if dd.min() >= 0: return out
     back = x[low:][x[low:] >= x[peak]]
     if len(back): return {**out, "恢复日": back.index[0], "从前高点到恢复的天数": days(peak, back.index[0])}
     return {**out, "恢复日": f"到 {x.index[-1]} 还没有恢复", "最后一天比前高点低%": r2((x.iloc[-1] / x[peak] - 1) * 100)}
+
+
+def common_days(series):
+    """The same series, kept only on days that all of them have, so that purchases on the same days are compared."""
+    x = pd.DataFrame(series).dropna(); return {k: x[k] for k in x}
 
 
 def after_holding(s, start, years):

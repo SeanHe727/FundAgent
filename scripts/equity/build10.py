@@ -6,7 +6,7 @@ import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
 import steady as S, report_text as R
 from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_report_title
-from investment_agent.holding_risk import after_holding, risk
+from investment_agent.holding_risk import after_holding, common_days, risk
 from select10 import ASOF, text, plain, rows, about, share
 LACK = "缺"; OUT = S.HOME / "packets"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
 r2 = lambda x: None if x is None or pd.isna(x) else round(float(x), 2)
@@ -111,9 +111,9 @@ def build(fund, dates, checks):
     write(2, "基金经理", 现任=who or LACK, 最近一份报告里的简介=bios[-1] if bios else LACK, 最早一份报告里的简介=bios[0] if bios else LACK, 变更公告=[{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if re.search("基金经理", r["title"]) and re.search("变更|增聘|离任|解聘|调整|增加", r["title"])], 基金经理持有本基金_万份区间=own or LACK, 历任任期=LACK, 原因="新浪没有本基金的历任经理表，只有现任经理的任职记录和变更公告标题", 来源=f"新浪，{DAY}；基金报告原文")
     # 3
     per = {"近1年": "2025-12-22", "近3年": "2023-12-22", "近5年": "2021-12-22"} if not gone else {f"消失前{n}年": str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date()) for n in (1, 3, 5)}
-    buy = max(list(per.values())[-1], total.index[0])      # same purchase days for the fund and the indices
+    buy = max(list(per.values())[-1], total.index[0]); same = {k: v[v.index <= last] for k, v in common_days({"基金": total, **{k: IX[k] for k in COMPARE}}).items()}      # same purchase days for the fund and the indices
     year = lambda s, y: span(s, f"{y}-01-01", min(f"{y}-12-31", last)) if f"{y}-01-01" <= last else None
-    write(3, "业绩和风险", 按年收益率={str(y): {"基金": year(total, y), **{k: year(v, y) for k, v in IX.items()}} for y in range(2020, 2027)}, 区间收益率={n: {"基金": span(total, d, last), **{k: span(v, d, last) for k, v in IX.items()}} for n, d in per.items()}, 风险={n: risk(total, d) if total.index[0] <= d else None for n, d in per.items()}, 指数风险={k: {n: risk(IX[k][IX[k].index <= last], d) for n, d in per.items()} for k in COMPARE}, 持有满一定时间的结果={n: {"基金": after_holding(total[total.index <= last], buy, y), **{k: after_holding(IX[k][IX[k].index <= last], buy, y) for k in COMPARE}} for n, y in (("持有一年", 1), ("持有三年", 3))}, 持有结果说明="假设在这段时间的每个净值日各买一次，持有满期后看盈亏；相邻的买入日结果很相近，不是独立的样本；说的是过去，不是以后亏钱的概率；可能跨越不同的经理；没有扣申购费和赎回费", 说明=f"收益按分红再投资计算；指数为价格指数，不含分红；数字到 {last}", 来源=f"新浪净值，{DAY}；中证、国证指数", 公布日期="净值按净值日，假定次日可用")
+    write(3, "业绩和风险", 按年收益率={str(y): {"基金": year(total, y), **{k: year(v, y) for k, v in IX.items()}} for y in range(2020, 2027)}, 区间收益率={n: {"基金": span(total, d, last), **{k: span(v, d, last) for k, v in IX.items()}} for n, d in per.items()}, 风险={n: risk(total, d) if total.index[0] <= d else None for n, d in per.items()}, 指数风险={k: {n: risk(IX[k][IX[k].index <= last], d) for n, d in per.items()} for k in COMPARE}, 持有满一定时间的结果={n: {k: after_holding(v, buy, y) for k, v in same.items()} for n, y in (("持有一年", 1), ("持有三年", 3))}, 持有结果说明="假设在这段时间里，基金和指数都有数值的每一天各买一次，持有满期后看盈亏；相邻的买入日结果很相近，不是独立的样本；说的是过去，不是以后亏钱的概率；可能跨越不同的经理；没有扣申购费和赎回费", 说明=f"收益按分红再投资计算；指数为价格指数，不含分红；数字到 {last}", 来源=f"新浪净值，{DAY}；中证、国证指数", 公布日期="净值按净值日，假定次日可用")
     for (d, k), r in rep.items():
         for n, m in (("过去三个月", 3), ("过去一年", 12), ("过去三年", 36), ("过去五年", 60)):
             start = str((pd.Timestamp(d) - pd.DateOffset(months=m) + pd.offsets.MonthEnd(0)).date())
