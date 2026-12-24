@@ -32,7 +32,8 @@ def sign_fits(sentence, start, end, same_size):
     """Does the sign, or the wording around the number at sentence[start:end], agree with one of the numbers of the same size?"""
     s = tidy(sentence); neg, pos = any(n < 0 for n in same_size), any(n >= 0 for n in same_size); raw = s[start:end]
     if raw.startswith("-") and re.match(MINUS, s[start:start + 1]) and not (start and s[start - 1] in "%％)）"): return neg or not any(n > 0 for n in same_size)
-    before = re.sub(NEUTRAL, lambda m: "□" * len(m[0]), s[:start])
+    if re.match(r" ?个?百分点", s[end:]): return True      # a difference the writer worked out; it only happens to equal a number of the block
+    before = re.split("[，；。：（(]", re.sub(NEUTRAL, lambda m: "□" * len(m[0]), s[:start]))[-1]      # this clause only; 、 keeps a list together
     if before.rstrip().endswith("+"): return pos
     if pos: return neg or not re.search(FELL, before)
     words = list(re.finditer(rf"({DOWN})|({UP})", before)); near = re.match(rf"[^，。；！？\d]{{0,12}}?(?:({DOWN})|({UP}))", s[end:])
