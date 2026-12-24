@@ -9,20 +9,37 @@ import pandas as pd
 
 COUNT, ENOUGH = 30, 20      # how many peers to take; with fewer than ENOUGH the result says so
 FLOOR = 0.5                 # below this likeness a fund is not called a peer
-COPY = 0.95                 # above this it is in practice the same portfolio, usually run by the same people
+COPY = 0.95                 # above this a fund of the same company is in practice the same portfolio
 SWING = (0.6, 1.6)          # a peer's swings relative to the fund's own; keeps out funds that hold far fewer shares
-ACTIVE = 0.5                # a fund counts as an equity fund when its swings reach this part of the middle fund's
+ACTIVE = 0.4                # a fund that may hold few shares counts as an equity fund when its swings reach this part of the middle equity fund's
 JUMP = 0.25                 # a daily move that no share portfolio can make: a huge redemption fee or an error in the source
+ODD = 0.1                   # with more unexplained days than this the two values of a fund do not fit together, and it is not used
 STALE = 15                  # calendar days without a value after which a fund has ended
 
 r2 = lambda x: None if x is None or pd.isna(x) else round(float(x), 2)
 
 
 def total_return(unit, accumulated):
-    """Growth of 1 with payouts reinvested. A step in accumulated minus unit value is a payout on that day."""
-    paid = (accumulated.diff() - unit.diff()).round(4)
-    paid = paid.where(paid.abs() > 0.00051, 0).fillna(0)
-    return ((unit + paid) / unit.shift()).fillna(1).cumprod()
+    """Growth of 1 with payouts reinvested; None when the two values do not fit together.
+
+    Usually both values move by the same amount, and a step between them is a payout. After a share split some funds state the
+    accumulated value per original share, so it moves `times` as much as the unit value every day. `times` is measured between
+    the days that do not fit, because a payout or another split may lie there; on those days growth comes from the accumulated value."""
+    du, da = unit.diff(), accumulated.diff()
+    near_one = lambda x: x.where((x - 1).abs() > 0.02, 1)
+    fits = lambda times: (da - times * du).abs() <= 0.00051 * times.clip(lower=1) + 0.02 * (times != 1) * (times * du).abs()
+    clear = du.abs() >= max(0.002, du.abs().quantile(.4))      # on small moves rounding hides the ratio
+    around = near_one((da / du).where(clear).rolling(61, center=True, min_periods=10).median().ffill().bfill().fillna(1))
+    plain = fits(around)
+    part = (~plain).cumsum().where(plain); use = clear & plain
+    size = lambda x: x.abs().where(use).groupby(part).transform("sum")
+    times = near_one((size(da) / size(du)).where(use.groupby(part).transform("sum") >= 10)).where(plain & (use.groupby(part).transform("sum") >= 10))
+    before, after = times.ffill().fillna(times.bfill()).fillna(1), times.bfill().fillna(times.ffill()).fillna(1)
+    ordinary = fits(before) | fits(after)      # near a split the ratio of the surrounding days may belong to the other side
+    times = before.where(fits(before), after).where(ordinary).ffill().fillna(1)
+    if (~ordinary[1:]).sum() > max(5, ODD * len(unit)): return None
+    step = (unit / unit.shift()).where(ordinary, 1 + da / (times.shift() * unit.shift()))
+    return step.fillna(1).cumprod()
 
 
 def table(series):
@@ -47,29 +64,37 @@ def window(W, start, last):
     return moves, end[end < limit].to_dict()
 
 
-def equity_like(moves):
-    """Codes whose swings are large enough for an equity fund. Flexible funds may hold almost no shares, whatever their name says."""
-    swing = moves.std()
-    return list(swing.index[swing >= ACTIVE * swing.median()])
+def jumped(W, start, last):
+    """Codes left out of a window because of an impossible daily move."""
+    x = W[(W.index >= start) & (W.index <= last)].pct_change(fill_method=None).abs() > JUMP
+    return sorted(x.columns[x.any()])
 
 
-def similar(W, code, last, exclude=(), count=COUNT, floor=FLOOR):
+def equity_like(moves, sure=()):
+    """Codes that count as equity funds: those in `sure`, which must hold shares by contract, and any other whose swings are large enough.
+    Flexible funds may hold almost no shares, whatever their name says. A quiet fund that must hold shares stays in."""
+    swing = moves.std(); known = swing.index.isin(list(sure))
+    return list(swing.index[known | (swing >= ACTIVE * (swing[known] if known.any() else swing).median())])
+
+
+def similar(W, code, last, exclude=(), sure=(), house=(), count=COUNT, floor=FLOOR):
     """The funds most like `code` over the year up to last: [(code, likeness)], most alike first, and what was left out.
+    exclude: funds of the same manager. house: funds of the same company, left out only when they are near copies.
 
     Likeness is the correlation of daily moves after taking away the average move of all equity funds that day; without this
     step nearly every equity fund looks alike, because all of them follow the market."""
     start = (pd.Timestamp(last) - pd.DateOffset(years=1) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
     moves, ended = window(W, start, last)
     if code not in moves or code in ended: return [], {"原因": "这只基金在最近一年没有完整净值"}
-    pool = [c for c in equity_like(moves) if c not in ended]
+    pool = [c for c in equity_like(moves, sure) if c not in ended]
     own = moves.sub(moves[pool].mean(axis=1), axis=0)
     like = own[pool].corrwith(own[code]).drop(code, errors="ignore").sort_values(ascending=False)
     swing = moves[like.index].std() / moves[code].std()
-    same, copies = like.index.isin(list(exclude)), like >= COPY
+    same, copies = like.index.isin(list(exclude)), (like >= COPY) & like.index.isin(list(house))
     fits = swing.between(*SWING) & (like >= floor)
     got = like[~same & ~copies & fits]
     return ([(c, r2(v)) for c, v in got.head(count).items()],
-            {"可选的基金": len(like), "同一经理_已去掉": sorted(like.index[same & (like >= floor)]), "几乎相同的组合_已去掉": sorted(like.index[~same & copies]),
+            {"可选的基金": len(like), "同一经理_已去掉": sorted(like.index[same & (like >= floor)]), "同一公司几乎相同的组合_已去掉": sorted(like.index[~same & copies]),
              "够像的基金": len(got), **({"提醒": f"够像的不到 {ENOUGH} 只，和同类比较只能作参考"} if len(got) < ENOUGH else {})})
 
 
@@ -97,13 +122,13 @@ def compare(W, code, group, start, last):
             **{k: {"本基金": r2(f.at[code, k]), "其他基金的中位数": r2(others[k].median()), "名次": int((v > v[code]).sum()) + 1} for k, v in best.items()}}
 
 
-def standing(W, code, last, windows, exclude=(), universe=None):
+def standing(W, code, last, windows, exclude=(), sure=(), house=()):
     """Both comparisons for every window: {name: first day}. Peers are chosen once, on the year up to last."""
-    peers, left_out = similar(W, code, last, exclude)
-    out = {"最像的基金": peers, "挑选": left_out, "和最像的基金比": {}, "和全部主动股票基金比": {}}
+    peers, left_out = similar(W, code, last, exclude, sure, house)
+    out = {"最像的基金": peers, "挑选": left_out, "单日涨跌异常_已去掉": {}, "和最像的基金比": {}, "和全部主动股票基金比": {}}
     for name, start in windows.items():
         moves, _ = window(W, start, last)
-        pool = [c for c in equity_like(moves) if universe is None or c in universe]
+        pool = equity_like(moves, sure); out["单日涨跌异常_已去掉"][name] = jumped(W, start, last)
         out["和最像的基金比"][name] = compare(W, code, [c for c, _ in peers], start, last) if peers else None
         out["和全部主动股票基金比"][name] = compare(W, code, pool, start, last)
     return out

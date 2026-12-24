@@ -20,10 +20,28 @@ def test_payout_and_split_are_not_losses():
     assert s.tolist() == pytest.approx([1, 1, 1.1, 1.1])
 
 
+def test_accumulated_value_per_original_share():
+    """Split 1:2.5 long ago, so the accumulated value moves 2.5 times as much; one payout of 0.2; then a second split 1:2."""
+    n = 400; true = pd.Series((1 + np.random.default_rng(5).normal(0, .012, n)).cumprod()); u, a, times, value, total = [], [], 2.5, 1.6, 5.0; prev = 1.0
+    for i, g in enumerate(true):
+        old = value; value *= g / prev; total += times * (value - old); prev = g
+        if i == 150: value -= .2
+        if i == 280: value /= 2; times *= 2
+        u.append(round(value, 4)); a.append(round(total, 4))
+    s = total_return(pd.Series(u), pd.Series(a)); assert (s / (true / true[0]) - 1).abs().max() < .004
+
+
+def test_values_that_do_not_fit_are_not_used():
+    r = np.random.default_rng(6); u = pd.Series(1 + r.normal(0, .01, 300).cumsum() * .1 + .5); assert total_return(u.round(4), (u * 3 + r.normal(0, .05, 300)).round(4)) is None
+
+
 def test_peers_share_what_the_fund_does_beyond_the_market(W):
-    got, left = similar(W, "T1", LAST); names = [c for c, _ in got]
+    got, left = similar(W, "T1", LAST, house=["COPY", "T2"]); names = [c for c, _ in got]
     assert len(names) == 24 and all(c[0] == "T" for c in names) and "T0" in names
-    assert left["几乎相同的组合_已去掉"] == ["COPY"] and not {"BOND", "YOUNG", "GONE"} & set(names)
+    assert left["同一公司几乎相同的组合_已去掉"] == ["COPY"] and not {"BOND", "YOUNG", "GONE"} & set(names)
+
+
+def test_a_near_copy_from_another_company_is_a_true_peer(W): assert similar(W, "T1", LAST)[0][0][0] == "COPY"
 
 
 def test_same_manager_is_left_out(W):
@@ -58,3 +76,6 @@ def test_an_impossible_jump_takes_the_fund_out(W):
 
 
 def test_bond_like_funds_are_not_equity(W): assert "BOND" not in equity_like(W.pct_change(fill_method=None).iloc[-200:])
+
+
+def test_a_quiet_fund_that_must_hold_shares_stays(W): assert "BOND" in equity_like(W.pct_change(fill_method=None).iloc[-200:], ["BOND", "T1", "T2"])
