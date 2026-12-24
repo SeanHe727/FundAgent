@@ -57,15 +57,15 @@ def one_class(U, codes):
 
 
 def for_packet(code, last):
-    """What the analyst gets from a saved result, or None if there is none for this day. The most alike funds are chosen on the last year,
-    so they are compared only over that year and the present manager's time; the whole pool covers every window."""
+    """What the analyst gets from a saved result, or None if there is none for this day. The most alike funds are compared over the last
+    year and the present manager's time, the whole pool over every window."""
     f = HOME / "result" / f"{code}.json"; x = json.loads(f.read_text()) if f.exists() else {}
     if x.get("截止日") != last: return None
-    place = lambda t: t and {"共几只": t["共几只"], "中途消失": t["其中中途消失"], **{k: {**v, "名次": f"{v['名次']}/{t['共几只']}"} for k, v in t.items() if isinstance(v, dict)}}
-    near = x["最像的基金"]; like = [p["相似度"] for p in near]
-    return {"怎么挑的": "最像的基金：最近一年里，去掉大盘共同涨跌以后，每天涨跌最接近的主动股票基金，不看赚了多少；" + ("去掉了同一经理的其他基金" if isinstance(x["经理"], list) else "没有经理姓名，同一经理的其他基金可能还在里面"),
-            "怎么看": "名次 1 表示收益最高、回撤最小、波动最小；同类名单会随算法小变，名次看大致位置；中途消失的基金也算在内；名单只有有评级的基金，成立不到三年的多数不在",
-            "够像的基金数": x["挑选"].get("够像的基金"), "相似度": f"{min(like)} 到 {max(like)}" if like else LACK, "最像的十只": [f"{p['代码']} {p['名称']}" for p in near[:10]], **({"提醒": x["挑选"]["提醒"]} if "提醒" in x["挑选"] else {}),
+    place = lambda t: t and {**({"相似度": "{} 到 {}".format(*t["相似度"])} if "相似度" in t else {}), "共几只": t["共几只"], "中途消失": t["其中中途消失"], **{k: {**v, "名次": f"{v['名次']}/{t['共几只']}"} for k, v in t.items() if isinstance(v, dict)}}
+    near = x["最像的基金"]
+    return {"怎么挑的": "最像的基金：去掉大盘共同涨跌以后，每天涨跌最接近的主动股票基金，不看赚了多少；近1年按最近一年挑，任期内按整个任期挑，所以两份名单不同；" + ("去掉了同一经理的其他基金" if isinstance(x["经理"], list) else "没有经理姓名，同一经理的其他基金可能还在里面"),
+            "怎么看": "名次 1 表示收益最高、回撤最小、波动最小；同类名单会随算法小变，名次看大致位置；全部主动股票基金里包括中途消失的，最像的基金只有现在还在的；名单只有有评级的基金，成立不到三年的多数不在",
+            "近1年够像的基金数": x["挑选"].get("够像的基金"), "近1年最像的十只": [f"{p['代码']} {p['名称']}" for p in near[:10]], **({"提醒": x["挑选"]["提醒"]} if "提醒" in x["挑选"] else {}),
             "和最像的基金比": {k: place(v) for k, v in x["和最像的基金比"].items() if v and (k == "近1年" or "任期内" in k)} or LACK, "和全部主动股票基金比": {k: place(v) for k, v in x["和全部主动股票基金比"].items() if v}}
 
 
@@ -83,7 +83,7 @@ def look(code, day, W, names, managers, sure):
     start = windows(code, last); x = standing(W, code, last, start, same, sure, house)
     x["最像的基金"] = [{"代码": c, "名称": names.get(c), "相似度": v} for c, v in x["最像的基金"]]
     x["挑选"] = {k: [f"{c} {names.get(c)}" for c in v] if isinstance(v, list) else v for k, v in x["挑选"].items()}
-    return {"代码": code, "名称": names.get(code), "截止日": last, "经理": sorted(team) or "缺，没有按经理去掉基金", "各段起点": start, "说明": "最像的基金只按最近一年挑选；比这更早的比较，要看当时是不是现任经理、做法是不是一样", **x}
+    return {"代码": code, "名称": names.get(code), "截止日": last, "经理": sorted(team) or "缺，没有按经理去掉基金", "各段起点": start, "说明": "“最像的基金”是最近一年的名单；更长的时段按整段时间的涨跌另外挑选", **x}
 
 
 if __name__ == "__main__":

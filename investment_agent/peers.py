@@ -78,15 +78,20 @@ def equity_like(moves, sure=()):
     return list(swing.index[known | (swing >= ACTIVE * (swing[known] if known.any() else swing).median())])
 
 
-def similar(W, code, last, exclude=(), sure=(), house=(), count=COUNT, floor=FLOOR):
-    """The funds most like `code` over the year up to last: [(code, likeness)], most alike first, and what was left out.
+def year_before(day):
+    """First day of the year that ends on `day`."""
+    return (pd.Timestamp(day) - pd.DateOffset(years=1) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+
+
+def similar(W, code, last, exclude=(), sure=(), house=(), start=None, count=COUNT, floor=FLOOR):
+    """The funds most like `code` from start (a year before if not given) up to last: [(code, likeness)], most alike first, and what was left out.
     exclude: funds of the same manager. house: funds of the same company, left out only when they are near copies.
 
     Likeness is the correlation of daily moves after taking away the average move of all equity funds that day; without this
     step nearly every equity fund looks alike, because all of them follow the market."""
-    start = (pd.Timestamp(last) - pd.DateOffset(years=1) + pd.Timedelta(days=1)).strftime("%Y-%m-%d")
+    start = start or year_before(last)
     moves, ended = window(W, start, last)
-    if code not in moves or code in ended: return [], {"原因": "这只基金在最近一年没有完整净值"}
+    if code not in moves or code in ended: return [], {"原因": "这只基金在这段时间没有完整净值"}
     pool = [c for c in equity_like(moves, sure) if c not in ended]
     own = moves.sub(moves[pool].mean(axis=1), axis=0)
     like = own[pool].corrwith(own[code]).drop(code, errors="ignore").sort_values(ascending=False)
@@ -124,12 +129,18 @@ def compare(W, code, group, start, last):
 
 
 def standing(W, code, last, windows, exclude=(), sure=(), house=()):
-    """Both comparisons for every window: {name: first day}. Peers are chosen once, on the year up to last."""
+    """Both comparisons for every window: {name: first day}. The peers shown are those of the year up to last.
+
+    For a longer window peers are chosen anew over all of it, because a fund that moves alike today may have done something else
+    before. Peers must still exist on the last day; the whole pool keeps the funds that ended on the way."""
     peers, left_out = similar(W, code, last, exclude, sure, house)
+    year = year_before(last)
     out = {"最像的基金": peers, "挑选": left_out, "单日涨跌异常_已去掉": {}, "和最像的基金比": {}, "和全部主动股票基金比": {}}
     for name, start in windows.items():
         moves, _ = window(W, start, last)
-        pool = equity_like(moves, sure); out["单日涨跌异常_已去掉"][name] = jumped(W, start, last)
-        out["和最像的基金比"][name] = compare(W, code, [c for c, _ in peers], start, last) if peers else None
-        out["和全部主动股票基金比"][name] = compare(W, code, pool, start, last)
+        out["单日涨跌异常_已去掉"][name] = jumped(W, start, last)
+        near, found = (peers, left_out) if start >= year else similar(W, code, last, exclude, sure, house, start=start)
+        x = compare(W, code, [c for c, _ in near], start, last) if near else None
+        out["和最像的基金比"][name] = x and {"相似度": [near[-1][1], near[0][1]], "够像的基金": found["够像的基金"], **x}
+        out["和全部主动股票基金比"][name] = compare(W, code, equity_like(moves, sure), start, last)
     return out
