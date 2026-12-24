@@ -1,0 +1,51 @@
+"""Small facts about a fund, worked out from data already at hand. Nothing here reads files or the network."""
+import re
+
+BIG, SMALL = 500, 100      # market value in 亿元; only for telling big, middle and small companies apart
+
+
+def size_class(value):
+    return None if value is None else "大（500 亿以上）" if value >= BIG else "中（100 到 500 亿）" if value >= SMALL else "小（100 亿以下）"
+
+
+def shares(reports):
+    """Number of shares = net profit / earnings per share on the latest share count. `reports`: (profit, eps), newest first. The largest eps of the last four loses least to rounding."""
+    x = [(p, e) for p, e in reports[:4] if p and e and p * e > 0]
+    return None if not x else (lambda b: b[0] / b[1])(max(x, key=lambda b: abs(b[1])))
+
+
+def weighted_median(pairs):
+    """Value at which half of the weight is reached. pairs: (value, weight)."""
+    x = sorted((v, w) for v, w in pairs if v is not None and w > 0); half = sum(w for _, w in x) / 2; run = 0
+    for v, w in x:
+        run += w
+        if run >= half: return v
+    return None
+
+
+def style(companies):
+    """What the companies of one full holding have in common. companies: dicts with 占净值, 市值 (亿元), 市盈率, 市净率, 营收增长, 利润增长; None where unknown. Every figure says how much of net assets it covers."""
+    r2 = lambda x: None if x is None else round(x, 2); weight = lambda rows: r2(sum(c["占净值"] for c in rows)); out = {}
+    known = [c for c in companies if c["市值"] is not None]; out["公司大小"] = {"覆盖占净值%": weight(known), **{k: weight([c for c in known if size_class(c["市值"]) == k]) for k in map(size_class, (BIG, SMALL, 0))}}
+    for name, key in (("营收增长率%", "营收增长"), ("净利润增长率%", "利润增长"), ("市净率", "市净率"), ("市盈率", "市盈率")):
+        rows = [c for c in companies if c[key] is not None]; use = [c for c in rows if c[key] > 0] if key in ("市盈率", "市净率") else rows
+        out[name] = {"中位数": r2(weighted_median([(c[key], c["占净值"]) for c in use])), "覆盖占净值%": weight(use)}
+        if key == "市盈率": out[name]["亏损公司占净值%"] = weight([c for c in rows if c[key] <= 0])
+    return out
+
+
+def benchmark_returns(text):
+    """{period: (fund %, contract benchmark %)} from the first performance table of a report, the main share class. Columns: fund, its deviation, benchmark, its deviation, then differences."""
+    row = r"^\s*(过去三个月|过去六个月|过去一年|过去三年|过去五年|过去七年|过去十年)\s+(-?[\d.]+)%\s+[\d.]+%\s+(-?[\d.]+)%\s+[\d.]+%"; out = {}
+    for k, a, b in re.findall(row, text, re.M): out.setdefault(k, (float(a), float(b)))
+    return out
+
+
+def audit_opinion(text):
+    """The kind of audit opinion printed in an annual report, or None."""
+    m = re.search(r"审计意见类型[:：]?((?:带[^意]{0,12}的)?(?:标准)?(?:无保留|保留|否定|无法表示)意见)", re.sub(r"\s+", "", text)); return m and m[1]
+
+
+def starts(bio):
+    """First days in office of the managers still serving, as printed in a report's manager table ("2024年12月31日 -")."""
+    return ["%s-%02d-%02d" % (y, int(m), int(d)) for y, m, d in re.findall(r"(20\d\d) ?年 ?(\d{1,2}) ?月 ?(\d{1,2}) ?日 ?-", bio)]

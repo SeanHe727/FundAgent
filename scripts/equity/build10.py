@@ -1,14 +1,15 @@
 """Nine blocks of material for each fund of the ten-fund run, from saved files only (no network). What is not there is written as 缺, with the reason; nothing is filled in or guessed.
 
-Where Sina and the fund's own report give the same item, the report decides and the difference is listed in checks.json.
+Where Sina and the fund's own report give the same item, the report decides and the difference is listed in checks_v2.json. The first packets stay as they were; these go to packets_v2.
 """
 import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
 import steady as S, report_text as R
 from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_report_title
+from investment_agent.fund_facts import benchmark_returns, shares, size_class, starts, style
 from investment_agent.holding_risk import after_holding, common_days, risk
 from select10 import ASOF, text, plain, rows, about, share
-LACK = "缺"; OUT = S.HOME / "packets"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
+LACK = "缺"; OUT = S.HOME / "packets_v2"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
 r2 = lambda x: None if x is None or pd.isna(x) else round(float(x), 2)
 con = sqlite3.connect(f"file:{S.ROOT}/data/equity_pit.sqlite?mode=ro", uri=True)
 index = lambda code: pd.Series({d: json.loads(p)["value"] for d, p in con.execute("select report_date,payload from records where dataset='index' and fund=? order by 1", (code,))})
@@ -42,14 +43,20 @@ def holders(c, d, first):
     x = body(c, "CYRJG" if first else f"CYRJG_{d}"); g = lambda k: (lambda m: m and number(m[1]))(re.search(re.escape(k) + r" ([\d,.]+|-)", x)); return {"报告期": d, **{a: g(b) for a, b in (("机构%", "机构投资者持有占总份额比(%)"), ("个人%", "个人投资者持有占总份额比(%)"), ("员工%", "基金公司员工持有比例(%)"), ("管理人%", "基金管理人持有比例(%)"), ("户数", "基金份额持有人户数(户)"))}} if x else LACK
 
 
-def price(c):
-    """Close times Sina's dividend factor."""
+def close(c):
+    """Closing prices as traded."""
     global js
-    k, h = saved(f"stock/{c}/kline.js"), saved(f"stock/{c}/hfq.js")
-    if not k or not h: return None
+    k = saved(f"stock/{c}/kline.js")
+    if not k: return None
     if "js" not in globals():
         import py_mini_racer; from akshare.stock.cons import hk_js_decode; js = py_mini_racer.MiniRacer(); js.eval(hk_js_decode)
-    d = pd.DataFrame(js.call("d", text(k).split("=")[1].split(";")[0].replace('"', ""))); p = pd.Series(d.close.astype(float).values, pd.to_datetime(d.date).dt.strftime("%Y-%m-%d")); p = p[~p.index.duplicated()].sort_index()
+    d = pd.DataFrame(js.call("d", text(k).split("=")[1].split(";")[0].replace('"', ""))); p = pd.Series(d.close.astype(float).values, pd.to_datetime(d.date).dt.strftime("%Y-%m-%d")); return p[~p.index.duplicated()].sort_index()
+
+
+def price(c):
+    """Close times Sina's dividend factor."""
+    p, h = close(c), saved(f"stock/{c}/hfq.js")
+    if p is None or not h: return None
     f = pd.DataFrame(ast.literal_eval(text(h).split("=")[1].split("\n")[0])["data"]).iloc[:, :2]; f = pd.Series(f.iloc[:, 1].astype(float).values, f.iloc[:, 0].astype(str)).sort_index(); f = f.reindex(sorted(set(f.index) | set(p.index))).ffill().reindex(p.index); return (p * f).dropna()
 
 
@@ -62,6 +69,27 @@ def disclosed():
     return out
 
 
+def brief(code, last):
+    """Size, growth and valuation of one company on the last day; None where there is nothing on file."""
+    out = dict.fromkeys(("市值", "市盈率", "市净率", "营收增长", "利润增长")); b = saved(f"stock/{code}/figures.json") if is_a(code) else b""
+    if b:
+        rep = {p: {x["item_title"]: x["item_value"] for x in reversed(v["data"])} for p, v in json.loads(b)["result"]["data"]["report_list"].items() if str(v["publish_date"]) <= last.replace("-", "")}
+        of = lambda v, k: float(v[k]) if v.get(k) not in (None, "", "--") else None; rows_ = [rep[p] for p in sorted(rep, reverse=True)]
+        if rows_: out["营收增长"], out["利润增长"] = of(rows_[0], "营业总收入增长率"), of(rows_[0], "归属母公司净利润增长率")
+        n = shares([(of(v, "归母净利润"), of(v, "摊薄每股收益_最新股数")) for v in rows_]); p = close(code)
+        if n and p is not None and len(p := p[p.index <= last]): out["市值"] = n * p.iloc[-1] / 1e8
+    for name, k in (("市盈率", "PE"), ("市净率", "PB")):
+        v = ratio(code, k, last) if is_a(code) else None
+        if v is not None and len(v): out[name] = float(v.value.iloc[-1])
+    return out
+
+
+def ratio(code, k, last):
+    b = saved(f"stock/{code}/{k}.json")
+    if not b: return None
+    v = pd.DataFrame(json.loads(b.decode("gb18030", "replace"))["Result"][0]["DisplayData"]["resultData"]["tplData"]["result"]["chartInfo"][0]["body"]).iloc[:, :2]; v.columns = ["date", "value"]; v.value = pd.to_numeric(v.value, errors="coerce"); return v[v.date.astype(str) <= last].dropna()
+
+
 def firm(code, name, w, last, dates, check):
     f = {"代码": code, "名称": name, "占净值%": w}
     if not is_a(code): return {**f, "财务": LACK, "PE": LACK, "PB": LACK, "股价_后复权": LACK, "原因": "不是 A 股代码"}
@@ -71,9 +99,9 @@ def firm(code, name, w, last, dates, check):
         for p in dict.fromkeys(pick): v = {x["item_title"]: x["item_value"] for x in reversed(rep[p]["data"])}; f["财务"].append({"报告期": p, "公布日期": str(rep[p]["publish_date"]), **{k: r2(v[k]) if v.get(k) not in (None, "", "--") else LACK for k in KEEP}})
         check += [(code, p, str(rep[p]["publish_date"]), dates[(code, p)]) for p in rep if dates.get((code, p))]
     for k in ("PE", "PB"):
-        b = saved(f"stock/{code}/{k}.json"); f[k] = LACK
-        if b: v = pd.DataFrame(json.loads(b.decode("gb18030", "replace"))["Result"][0]["DisplayData"]["resultData"]["tplData"]["result"]["chartInfo"][0]["body"]).iloc[:, :2]; v.columns = ["date", "value"]; v.value = pd.to_numeric(v.value, errors="coerce"); v = v[v.date.astype(str) <= last].dropna()
-        if b and len(v): x = v.value.iloc[-1]; good = v.value[v.value > 0]; f[k] = {"数值": r2(x), "日期": str(v.date.iloc[-1]), "在自己近5年正值里的分位%": r2((good <= x).mean() * 100) if x > 0 else "为负，不适用"}
+        v = ratio(code, k, last); f[k] = LACK
+        if v is not None and len(v): x = v.value.iloc[-1]; good = v.value[v.value > 0]; f[k] = {"数值": r2(x), "日期": str(v.date.iloc[-1]), "在自己近5年正值里的分位%": r2((good <= x).mean() * 100) if x > 0 else "为负，不适用"}
+    value = brief(code, last)["市值"]; f["市值_亿元_估算"], f["大小"] = (round(value, -1 if value >= 100 else 0), size_class(value)) if value else (LACK, LACK)
     p = price(code); f["股价_后复权"] = LACK
     if p is not None and len(p): f["股价_后复权"] = {"近1年%": span(p, "2025-12-22", last), "近3年%": span(p, "2023-12-22", last), "最后交易日": p.index[-1]}
     return f
@@ -82,11 +110,12 @@ def firm(code, name, w, last, dates, check):
 def build(fund, dates, checks):
     c, gone = fund["code"], fund["gone"] == "True"; out = OUT / c; out.mkdir(parents=True, exist_ok=True); done = {}
     def write(n, title, **b): (out / f"{n}_{title}.json").write_text(json.dumps({"资料": title, "截止日": last, **b}, ensure_ascii=False, indent=1, default=str)); done[title] = b
-    u, a, paid, total = nav(c); last = min(ASOF, u.index[-1]); Q, H = quarters(c), halves(c); pub = published(c); when = lambda d, k: pub.get((int(d[:4]), k), LACK); rep = {}
+    u, a, paid, total = nav(c); last = min(ASOF, u.index[-1]); pub = published(c); when = lambda d, k: pub.get((int(d[:4]), k), LACK); rep = {}
+    page = halves(c)[0]; Q = [d for d in quarters(c) if when(d, KIND[d[5:]][0]) <= last]; H = [d for d in halves(c) if when(d, KIND[d[5:]][1]) <= last]      # only what was public on the last day; `page` is the half-year that Sina's undated pages show
     for d in Q:
         for k in KIND[d[5:]]:
             f = T / c / f"{d[:4]}{k}.txt"
-            if f.exists(): rep[(d, k)] = R.read(f.read_text())
+            if f.exists() and when(d, k) <= last: rep[(d, k)] = R.read(f.read_text()); rep[(d, k)]["和基准比"] = benchmark_returns(R.clean(f.read_text()))
     ab = about(saved(f"sina/{c}/JJGK.html")); q = Q[0]; ck = dict(code=c, industry_wrong_date=[], industry_diff=[], top_diff=[], ret=[], dates=[], split=[]); checks.append(ck)
     seen = {}
     for x in rows(saved(f"ths/{c}/reports.json")):
@@ -112,8 +141,11 @@ def build(fund, dates, checks):
     # 3
     per = {"近1年": "2025-12-22", "近3年": "2023-12-22", "近5年": "2021-12-22"} if not gone else {f"消失前{n}年": str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date()) for n in (1, 3, 5)}
     buy = max(list(per.values())[-1], total.index[0]); same = {k: v[v.index <= last] for k, v in common_days({"基金": total, **{k: IX[k] for k in COMPARE}}).items()}      # same purchase days for the fund and the indices
+    shown = next((k for k in sorted(rep, reverse=True) if rep[k]["和基准比"]), None); own_goal = {"报告": f"{shown[0][:4]}{shown[1]}", "公布日期": when(*shown), "收益率": {n: {"基金": a_, "合同基准": b_} for n, (a_, b_) in rep[shown]["和基准比"].items()}, "说明": "取自报告原文，截至报告期末；是主份额的数字"} if shown else LACK
+    first_days = starts(bios[-1]["原文"]) if bios else []; names = list(who) if len(who) == len(first_days) else [LACK] * len(first_days) if len(first_days) == 1 and not who else None
+    tenure = [{"经理": n, "上任日期": d, "收益率%": {"基金": span(total, d, last), **{k: span(IX[k], d, last) for k in COMPARE}}, "风险": {"基金": risk(total, d), **{k: risk(IX[k][IX[k].index <= last], d) for k in COMPARE}}} for n, d in zip(names, first_days) if total.index[0] <= d] if names else LACK
     year = lambda s, y: span(s, f"{y}-01-01", min(f"{y}-12-31", last)) if f"{y}-01-01" <= last else None
-    write(3, "业绩和风险", 按年收益率={str(y): {"基金": year(total, y), **{k: year(v, y) for k, v in IX.items()}} for y in range(2020, 2027)}, 区间收益率={n: {"基金": span(total, d, last), **{k: span(v, d, last) for k, v in IX.items()}} for n, d in per.items()}, 风险={n: risk(total, d) if total.index[0] <= d else None for n, d in per.items()}, 指数风险={k: {n: risk(IX[k][IX[k].index <= last], d) for n, d in per.items()} for k in COMPARE}, 持有满一定时间的结果={n: {k: after_holding(v, buy, y) for k, v in same.items()} for n, y in (("持有一年", 1), ("持有三年", 3))}, 持有结果说明="假设在这段时间里，基金和指数都有数值的每一天各买一次，持有满期后看盈亏；相邻的买入日结果很相近，不是独立的样本；说的是过去，不是以后亏钱的概率；可能跨越不同的经理；没有扣申购费和赎回费", 说明=f"收益按分红再投资计算；指数为价格指数，不含分红；数字到 {last}", 来源=f"新浪净值，{DAY}；中证、国证指数", 公布日期="净值按净值日，假定次日可用")
+    write(3, "业绩和风险", 按年收益率={str(y): {"基金": year(total, y), **{k: year(v, y) for k, v in IX.items()}} for y in range(2020, 2027)}, 区间收益率={n: {"基金": span(total, d, last), **{k: span(v, d, last) for k, v in IX.items()}} for n, d in per.items()}, 风险={n: risk(total, d) if total.index[0] <= d else None for n, d in per.items()}, 指数风险={k: {n: risk(IX[k][IX[k].index <= last], d) for n, d in per.items()} for k in COMPARE}, 现任经理任期内=tenure or LACK, 和合同基准比=own_goal, 持有满一定时间的结果={n: {k: after_holding(v, buy, y) for k, v in same.items()} for n, y in (("持有一年", 1), ("持有三年", 3))}, 持有结果说明="假设在这段时间里，基金和指数都有数值的每一天各买一次，持有满期后看盈亏；相邻的买入日结果很相近，不是独立的样本；说的是过去，不是以后亏钱的概率；可能跨越不同的经理；没有扣申购费和赎回费", 说明=f"收益按分红再投资计算；指数为价格指数，不含分红；数字到 {last}", 来源=f"新浪净值，{DAY}；中证、国证指数", 公布日期="净值按净值日，假定次日可用")
     for (d, k), r in rep.items():
         for n, m in (("过去三个月", 3), ("过去一年", 12), ("过去三年", 36), ("过去五年", 60)):
             start = str((pd.Timestamp(d) - pd.DateOffset(months=m) + pd.offsets.MonthEnd(0)).date())
@@ -134,8 +166,13 @@ def build(fund, dates, checks):
         if j and j.get("date") != d: ck["industry_wrong_date"].append((d, j.get("date")))
         elif j and r: x = sorted(float(y["zjzb"]) for y in j["data"] if y["code"] != "ZZZ" and float(y["zjzb"]) > 0); ck["industry_diff"] += [(d, x, sorted(r.values()))] if x != sorted(r.values()) else []; ck["industry_same"] = ck.get("industry_same", 0) + (x == sorted(r.values()))
     stable = [{"季度末": d, "公布日期": when(d, KIND[d[5:]][0]), "前十大占净值%": r2(sum(x["占净值"] for x in top[d])), **({"与上季重合只数": len({x["代码"] for x in top[d]} & {x["代码"] for x in top[p]}), "与上季重合权重%": r2(sum(min(x["占净值"], y["占净值"]) for x in top[d] for y in top[p] if x["代码"] == y["代码"]))} if p else {})} for p, d in zip([None] + Q[::-1], Q[::-1])]
-    h = H[0]; fk = KIND[h[5:]][1]; sina_full = rows(saved(f"sina/{c}/full_{h}.json")); printed = rep.get((h, fk), {}).get("股票") or []
-    full = [dict(代码=x, 名称=n, 占净值=w, 股数=q_, 行业=industry(x, h)) for x, n, q_, v, w in printed] if len(printed) >= len(sina_full) else [dict(代码=x["symbol"], 名称=x["name"], 占净值=float(x["jzb"]), 股数=float(x["ccgs"]), 行业=industry(x["symbol"], h)) for x in sina_full]; F = pd.DataFrame(full)
+    def whole_list(d):
+        z = rows(saved(f"sina/{c}/full_{d}.json")); y = rep.get((d, KIND[d[5:]][1]), {}).get("股票") or []
+        return [dict(代码=x, 名称=n, 占净值=w, 股数=q_, 行业=industry(x, d)) for x, n, q_, v, w in y] if len(y) >= len(z) else [dict(代码=x["symbol"], 名称=x["name"], 占净值=float(x["jzb"]), 股数=float(x["ccgs"]), 行业=industry(x["symbol"], d)) for x in z]
+    h = H[0]; fk = KIND[h[5:]][1]; lists = {d: whole_list(d) for d in H}; full = lists[h]; F = pd.DataFrame(full)
+    by = lambda x: pd.DataFrame(x).groupby("行业").占净值.sum().round(2).sort_values(ascending=False).to_dict() if x else LACK
+    periods = [{"季度末": d, "公布日期": when(d, KIND[d[5:]][1]), "只数": len(lists[d]), "合计占净值%": r2(sum(x["占净值"] for x in lists[d])), "前五大行业占净值%": dict(list(by(lists[d]).items())[:5]) if lists[d] else LACK, **({"和上一期相同的公司占净值%": r2(sum(x["占净值"] for x in lists[d] if x["代码"] in {y["代码"] for y in lists[p]}))} if p and lists[p] else {})} for d, p in zip(H, H[1:] + [None])]
+    common = {**style([{**x, **brief(x["代码"], last)} for x in full]), "说明": f"持仓取自 {h}，公司数据取自 {last} 以前最近一次公布；中位数按占净值加权；只算电脑里有资料的公司，其余没有计入；市值是估算，只用来分大中小"}
     ck["full"] = {}
     for d in H: z, y = rows(saved(f"sina/{c}/full_{d}.json")), rep.get((d, KIND[d[5:]][1]), {}).get("股票") or []; m = {ck.get("renumbered", {}).get(x[0], x[0]): x[4] for x in y}; ck["full"][d] = dict(sina=len(z), report=len(y), sina_sum=r2(sum(float(x["jzb"]) for x in z)), report_sum=r2(sum(x[4] for x in y)), share=dict(share(c, lambda s, n, *a: saved(n))).get(d), hk=r2(sum(x[4] for x in y if not is_a(x[0]))), different=[(x["symbol"], float(x["jzb"]), m.get(x["symbol"])) for x in z if m.get(x["symbol"]) != float(x["jzb"])][:6])
     trade = lambda w, d: [dict(代码=x["symbol"], 名称=x["name"], 金额_元=float(x["bdje"]), 占期初净值=float(x["zjzb"])) for x in rows(saved(f"sina/{c}/{w}_{d}.json"))]; x = body(c, "CCBH"); i = x.find("累计卖出金额前"); find = lambda y: [dict(代码=p, 名称=n, 金额_元=number(v), 占期初净值=float(w)) for p, n, v, w in re.findall(r"(\d{5,6}) (.{1,12}?) ([\d,]+) ([\d.]+)(?= )", y)]
@@ -144,8 +181,8 @@ def build(fund, dates, checks):
         if k not in ("H1", "FY") or not r["买入股票总额"]: continue
         ends = [f"{int(d[:4]) - 1}-12-31", f"{d[:4]}-03-31", f"{d[:4]}-06-30"] + ([f"{d[:4]}-09-30", f"{d[:4]}-12-31"] if k == "FY" else []); z = [whole[e] for e in ends if whole.get(e)]; avg = sum(z) / len(z) if len(z) == len(ends) else None
         flow.append({"报告": f"{d[:4]}{k}", "公布日期": when(d, k), "期间": "全年" if k == "FY" else "上半年", "买入股票总额": r["买入股票总额"], "卖出股票总额": r["卖出股票总额"], "平均净资产_估算": round(avg) if avg else LACK, "换手率_单边%": r2((r["买入股票总额"] + r["卖出股票总额"]) / 2 / avg * 100) if avg else LACK})
-        raw = re.sub(r"\s+", " ", (T / c / f"{d[:4]}{k}.txt").read_text()); i = raw.find("累计买入金额超出"); part = raw[i:i + 9000] if i > 0 else raw; got = [x["代码"] for x in (trade("bought", d) + trade("sold", d) if d != h else find(body(c, "CCBH")))]; ck.setdefault("trades_in_report", {})[d] = (sum(x in part or any(o in part for o, n in ck.get("renumbered", {}).items() if n == x) for x in got), len(got)) if got else None
-    write(4, "持仓", 每季前十大=[{"季度末": d, "公布日期": when(d, KIND[d[5:]][0]), "股票": [{**x, "行业": industry(x["代码"], d)} for x in top[d]]} for d in Q], 最近一次完整持仓={"季度末": h, "公布日期": when(h, fk), "只数": len(full), "合计占净值%": r2(F.占净值.sum()) if len(F) else None, "行业占净值%": F.groupby("行业").占净值.sum().round(2).sort_values(ascending=False).to_dict() if len(F) else LACK, "股票": full}, 持仓稳定程度=stable, 股票仓位={d: p for d, p in share(c, lambda s, n, *a: saved(n))[:8]}, 港股按全球行业分类占净值={d: rep.get((d, KIND[d[5:]][0]), {}).get("港股行业") or "没有港股" for d in Q}, 报告口径行业占净值={d: rep.get((d, KIND[d[5:]][0]), {}).get("行业") or LACK for d in Q}, 买入前二十={h: find(x[x.find("累计买入金额前"):i]), **{d: trade("bought", d) for d in H[1:]}}, 卖出前二十={h: find(x[i:]), **{d: trade("sold", d) for d in H[1:]}}, 买卖总额和换手率=flow or LACK, 换手率算法="（买入＋卖出）÷2÷平均净资产；没有年化；平均净资产取期初和各季末全基金净资产的平均，是估算", 来源=f"基金报告原文；新浪，{DAY}；申万行业分类历史")
+        raw = re.sub(r"\s+", " ", (T / c / f"{d[:4]}{k}.txt").read_text()); i = raw.find("累计买入金额超出"); part = raw[i:i + 9000] if i > 0 else raw; got = [x["代码"] for x in (trade("bought", d) + trade("sold", d) if d != page else find(body(c, "CCBH")))]; ck.setdefault("trades_in_report", {})[d] = (sum(x in part or any(o in part for o, n in ck.get("renumbered", {}).items() if n == x) for x in got), len(got)) if got else None
+    write(4, "持仓", 每季前十大=[{"季度末": d, "公布日期": when(d, KIND[d[5:]][0]), "股票": [{**x, "行业": industry(x["代码"], d)} for x in top[d]]} for d in Q], 最近一次完整持仓={"季度末": h, "公布日期": when(h, fk), "只数": len(full), "合计占净值%": r2(F.占净值.sum()) if len(F) else None, "行业占净值%": by(full), "股票": full}, 完整持仓的公司特征=common, 近几期完整持仓=periods, 持仓稳定程度=stable, 股票仓位={d: p for d, p in share(c, lambda s, n, *a: saved(n))[:8]}, 港股按全球行业分类占净值={d: rep.get((d, KIND[d[5:]][0]), {}).get("港股行业") or "没有港股" for d in Q}, 报告口径行业占净值={d: rep.get((d, KIND[d[5:]][0]), {}).get("行业") or LACK for d in Q}, 买入前二十={d: find(x[x.find("累计买入金额前"):i]) if d == page else trade("bought", d) for d in H}, 卖出前二十={d: find(x[i:]) if d == page else trade("sold", d) for d in H}, 买卖总额和换手率=flow or LACK, 换手率算法="（买入＋卖出）÷2÷平均净资产；没有年化；平均净资产取期初和各季末全基金净资产的平均，是估算", 来源=f"基金报告原文；新浪，{DAY}；申万行业分类历史")
     # 5
     pairs = []; firms = [firm(x["代码"], x["名称"], x["占净值"], last, dates, pairs) for x in top[q]]; ck["company_dates"] = (sum(p[2] == p[3] for p in pairs), len(pairs), [p for p in pairs if p[2] != p[3]][:5])
     write(5, "持有的公司", 范围=f"{q} 前十大持仓", 公司=firms, 单位="金额为元，比率为%；财务为当年累计数", 注意="财务数字是来源现在的数值，公布后可能修订过", 来源=f"财务和股价：新浪；估值：百度；{DAY}")
@@ -157,13 +194,14 @@ def build(fund, dates, checks):
     for d, b0, e0, i0, o0, *_ in sg:
         d = pd.Timestamp(d).strftime("%Y-%m-%d"); n = number(e0)
         if d >= "2020" and n and (d not in size or (number(i0) or 0) < size[d]["申购_份"]): v = u[u.index <= d]; size[d] = {"期末份额_份": n, "申购_份": number(i0) or 0, "赎回_份": number(o0) or 0, "净资产_元_份额乘净值": round(n * v.iloc[-1]) if len(v) else LACK}
-    write(7, "规模和持有人", 本份额每季规模=size or LACK, 全基金净资产_元={d: v for d, v in whole.items() if d >= "2020"} or LACK, 持有人结构=[holders(c, d, i == 0) for i, d in enumerate(H)], 说明="同一期末有季度、半年和全年几行时，用申购额最小的一行（季度）；公布日期用对应报告的公告日", 来源=f"新浪，{DAY}")
+    write(7, "规模和持有人", 本份额每季规模=size or LACK, 全基金净资产_元={d: v for d, v in whole.items() if d >= "2020"} or LACK, 持有人结构=[holders(c, d, d == page) for d in H], 说明="同一期末有季度、半年和全年几行时，用申购额最小的一行（季度）；公布日期用对应报告的公告日", 来源=f"新浪，{DAY}")
     # 8
-    lead = next(iter(done["持仓"]["最近一次完整持仓"]["行业占净值%"]), None) if len(F) else None; val = LACK
-    if lead in SECTOR:
-        iv = pd.DataFrame([dict(date=d, **json.loads(p)) for d, p in con.execute("select report_date,payload from records where dataset='industry_value' and fund=? and report_date<=? order by 1", (SECTOR[lead], last))])
-        if len(iv): val = {"行业": lead, "日期": iv.date.iloc[-1], "市盈率": iv.pe.iloc[-1], "市净率": iv.pb.iloc[-1], "市盈率分位%": r2((iv.pe <= iv.pe.iloc[-1]).mean() * 100), "市净率分位%": r2((iv.pb <= iv.pb.iloc[-1]).mean() * 100), "月末个数": len(iv)}
-    write(8, "同类和大盘背景", 指数区间收益率={k: {n: span(v, d, last) for n, d in per.items()} for k, v in IX.items()}, 第一大行业估值=val, 同类基金中位数=LACK, 同类排名=LACK, 原因="同类基金的数据还没取", 来源="中证、国证、申万")
+    main = []
+    for name, w in [x for x in (done["持仓"]["最近一次完整持仓"]["行业占净值%"].items() if len(F) else []) if x[0] in SECTOR][:3]:
+        iv = pd.DataFrame([dict(date=d, **json.loads(p)) for d, p in con.execute("select report_date,payload from records where dataset='industry_value' and fund=? and report_date<=? order by 1", (SECTOR[name], last))]); s_ = index(SECTOR[name]); val = {"行业": name, "占净值%": w, "区间收益率%": {n: span(s_, d, last) for n, d in per.items()} if len(s_) else LACK, "估值": LACK}
+        if len(iv): val["估值"] = {"日期": iv.date.iloc[-1], "市盈率": iv.pe.iloc[-1], "市净率": iv.pb.iloc[-1], "市盈率分位%": r2((iv.pe <= iv.pe.iloc[-1]).mean() * 100), "市净率分位%": r2((iv.pb <= iv.pb.iloc[-1]).mean() * 100), "月末个数": len(iv)}
+        main.append(val)
+    write(8, "同类和大盘背景", 指数区间收益率={k: {n: span(v, d, last) for n, d in per.items()} for k, v in IX.items()}, 前三大行业=main or LACK, 同类基金中位数=LACK, 同类排名=LACK, 原因="同类基金的数据还没取", 来源="中证、国证、申万")
     # 9
     good = lambda k: [f for f in firms if isinstance(f[k], dict) and f[k]["数值"] and f[k]["数值"] > 0]; mean = lambda k: {"数值": r2(sum(f["占净值%"] for f in good(k)) / sum(f["占净值%"] / f[k]["数值"] for f in good(k))) if good(k) else LACK, "覆盖占净值%": r2(sum(f["占净值%"] for f in good(k))), "未计入": [f["名称"] for f in firms if f not in good(k)]}
     Z = pd.DataFrame({"fund": total, **{k: IX[k] for k in ("沪深300", "国证成长", "国证价值")}}).dropna(); W = Z[Z.index >= per[list(per)[1]]].pct_change().dropna(); X = np.c_[np.ones(len(W)), W.iloc[:, 1:]]; b = np.linalg.lstsq(X, W.fund, rcond=None)[0]
@@ -177,4 +215,4 @@ if __name__ == "__main__":
         try: d = build(f, dates, checks)
         except Exception as e: import traceback; print("FAILED", f["code"], traceback.format_exc()[-700:]); continue
         lack[f["code"]] = {t: [k for k, v in b.items() if v == LACK or v == []] for t, b in d.items()}
-    (S.HOME / "checks.json").write_text(json.dumps(dict(checks=checks, lack=lack), ensure_ascii=False, indent=1, default=str)); print("built", len(checks))
+    (S.HOME / "checks_v2.json").write_text(json.dumps(dict(checks=checks, lack=lack), ensure_ascii=False, indent=1, default=str)); print("built", len(checks))
