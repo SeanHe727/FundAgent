@@ -77,7 +77,7 @@ def for_packet(code, last):
 def windows(code, last):
     back = lambda n: str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date())
     out = {f"近{n}年": back(n) for n in (1, 3, 5)}
-    f = S.HOME / "packets_v2" / code / "3_业绩和风险.json"; terms = json.loads(f.read_text())["现任经理任期内"] if f.exists() else []
+    f = S.HOME / "packets_v2" / code / "3_业绩和风险.json"; terms = json.loads(f.read_text())["现任经理任期内"] if f.exists() else []      # the last packets made before peers were known; block 3 has not changed since
     for t in terms if isinstance(terms, list) else []: out["现任经理（姓名缺）任期内" if t["经理"] in (None, LACK) else f"{t['经理']}任期内"] = t["上任日期"]
     return out
 

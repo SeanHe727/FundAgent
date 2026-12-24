@@ -1,6 +1,6 @@
 """Nine blocks of material for each fund of the ten-fund run, from saved files only (no network). What is not there is written as 缺, with the reason; nothing is filled in or guessed.
 
-Where Sina and the fund's own report give the same item, the report decides and the difference is listed in checks_v2.json. The first packets stay as they were; these go to packets_v2.
+Where Sina and the fund's own report give the same item, the report decides and the difference is listed in checks_v3.json. Earlier packets stay as they were; these go to packets_v3.
 """
 import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
@@ -9,7 +9,7 @@ from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_
 from investment_agent.fund_facts import benchmark_returns, in_office, shares, size_class, style
 from investment_agent.holding_risk import after_holding, common_days, risk
 from select10 import ASOF, text, plain, rows, about, share
-LACK = "缺"; OUT = S.HOME / "packets_v2"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
+LACK = "缺"; OUT = S.HOME / "packets_v3"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
 r2 = lambda x: None if x is None or pd.isna(x) else round(float(x), 2)
 con = sqlite3.connect(f"file:{S.ROOT}/data/equity_pit.sqlite?mode=ro", uri=True)
 index = lambda code: pd.Series({d: json.loads(p)["value"] for d, p in con.execute("select report_date,payload from records where dataset='index' and fund=? order by 1", (code,))})
@@ -214,4 +214,4 @@ if __name__ == "__main__":
         try: d = build(f, dates, checks)
         except Exception as e: import traceback; print("FAILED", f["code"], traceback.format_exc()[-700:]); continue
         lack[f["code"]] = {t: [k for k, v in b.items() if v == LACK or v == []] for t, b in d.items()}
-    (S.HOME / "checks_v2.json").write_text(json.dumps(dict(checks=checks, lack=lack), ensure_ascii=False, indent=1, default=str)); print("built", len(checks))
+    (S.HOME / "checks_v3.json").write_text(json.dumps(dict(checks=checks, lack=lack), ensure_ascii=False, indent=1, default=str)); print("built", len(checks))

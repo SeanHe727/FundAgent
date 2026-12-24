@@ -20,13 +20,13 @@
 | 当前流程的模型输入、写报告、核对 | `scripts/equity/report/`（`prepare.py`、`write.py`、`check.py`） |
 | 当前流程用到的模型连接和密钥读取 | `investment_agent/model_client.py`、`investment_agent/config.py` |
 | 早期代码，不是当前流程 | `scripts/` 顶层的文件、`investment_agent/` 的其他文件 |
-| 测试 | `tests/`（当前流程目前只有 `test_signs.py`、`test_holding_risk.py`、`test_equity_report.py` 和 `test_fund_facts.py`） |
+| 测试 | `tests/`（当前流程目前只有 `test_signs.py`、`test_holding_risk.py`、`test_equity_report.py`、`test_fund_facts.py` 和 `test_peers.py`） |
 
 ## 做到哪里
 
 | 部分 | 状态 |
 |---|---|
-| 取数、计算、九块资料 | 10 只基金都能生成模型输入，缺少的资料会写明；有已知错误 |
+| 取数、计算、九块资料 | 10 只基金都能生成模型输入，包括和同类基金的比较；缺少的资料会写明；有已知错误 |
 | Skill 和单 agent 写报告 | Skill 1.0 已接入，还没有用它写过报告；旧 skill 写过三份 |
 | 程序核对数字 | 已在三份报告上用过；会核对正负号；使用写报告时保存的输入；查不出"数字对、意思说错"的问题 |
 | 另一个模型评估报告质量、事后表现检查 | 已设计，未做 |
