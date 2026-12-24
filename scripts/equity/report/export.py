@@ -19,7 +19,7 @@ NOTES = """- 基金：{name}（{code}）
 | 5 | 持有的公司：{t1} 前十大的财务、估值、股价 | 财务 {c0} 至 {c1}；估值和股价到 2026-12-20 或 21 |
 | 6 | 经理原话：基金定期报告原文 | {first} 至 {last} |
 | 7 | 规模和持有人 | 规模 {s0} 至 {s1}；持有人结构 {h0} 至 {h1} |
-| 8 | 同类和大盘背景：指数收益、前三大行业的涨跌和估值 | 到 {day} |
+| 8 | 同类和大盘背景：指数收益、A股前三大行业的涨跌和估值 | 到 {day} |
 | 9 | 程序估算：加权估值、收益回归 | 回归用近 3 年，到 {day} |
 
 报告简称：Q1 至 Q4 是第一至第四季度报告，H1 是中期报告，FY 是年度报告。
@@ -60,7 +60,7 @@ def pretty(x, pad=""):
 for code, short in zip(sys.argv[1::2], sys.argv[2::2]):
     p = P.prepare(code, everything=True); b = p["blocks"]; out = P.ROOT / f"exports/{code}"; assert not out.exists(), f"{out} exists"
     pdfs = sorted((P.TEN / f"raw/ths/{code}").glob("*.pdf")); folder = out / "基金定期报告PDF"; folder.mkdir(parents=True)
-    tops = sorted(x["季度末"] for x in b[4]["每季前十大"]); docs = [x["报告"] for x in b[6]["内容"]]; money = sorted({y["报告期"] for f in b[5]["公司"] for y in f["财务"]}); size = sorted(b[7]["全基金净资产_元"]); held = sorted(x["报告期"] for x in b[7]["持有人结构"]); months = b[8]["前三大行业"][0]["估值"]["月末个数"]
+    tops = sorted(x["季度末"] for x in b[4]["每季前十大"]); docs = [x["报告"] for x in b[6]["内容"]]; money = sorted({y["报告期"] for f in b[5]["公司"] for y in f["财务"]}); size = sorted(b[7]["全基金净资产_元"]); held = sorted(x["报告期"] for x in b[7]["持有人结构"]); months = b[8]["A股前三大行业"][0]["估值"]["月末个数"]
     new = "、".join(f["名称"] for f in b[5]["公司"] if f["股价_后复权"]["近1年%"] in (None, "缺"))
     notes = NOTES.format(name=p["name"], code=code, day=p["day"], taken=P.TAKEN, first=docs[-1], last=docs[0], t0=tops[0], t1=tops[-1], full=b[4]["最近一次完整持仓"]["季度末"], c0=money[0], c1=money[-1], s0=size[0], s1=size[-1], h0=held[0], h1=held[-1], new=new, months=months, years=months / 12, n=len(pdfs))
     text = f"# {p['name']}（{code}）资料\n\n## 使用说明\n\n{notes}\n" + "".join(f"\n## {n} {P.NAMES[n]}\n\n```json\n{pretty(x)}\n```\n" for n, x in b.items())

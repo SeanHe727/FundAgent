@@ -5,7 +5,7 @@ import json, re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
 import build10 as B
-from investment_agent.fund_facts import audit_opinion, starts as first_days
+from investment_agent.fund_facts import audit_opinion, in_office
 
 TEN = ROOT / "data/equity/ten"; TAKEN = "2026-12-22 至 23"
 NAMES = {1: "基金档案", 2: "基金经理", 3: "业绩和风险", 4: "持仓", 5: "持有的公司", 6: "经理原话", 7: "规模和持有人", 8: "同类和大盘背景", 9: "程序估算"}
@@ -34,9 +34,12 @@ def section(t, title, end=r"§\d|\d+\.\d+影响投资者"):
 
 
 def flags(code, day, blocks):
-    """R2 R4 R5 R7 R8 R9 R10 R11 R12, from data only. A report that was published but is not on file means 没查到, never 没有."""
+    """R1 R2 R4 R5 R7 R8 R9 R10 R11 R12, from data only. A report that was published but is not on file means 没查到, never 没有."""
     out = {}; put = lambda k, s, why, src: out.__setitem__(k, {"结果": s, "依据": why, "出处": src}); ago = f"{int(day[:4]) - 1}{day[4:]}"
     b = {n: blocks[n] for n in blocks}; due = [r for d, r in published(code, day) if d >= ago]; recent = [r for r in due if on_file(code, r)]; lost = [r for r in due if r not in recent]; gap = f"{'、'.join(lost)} 的报告没有取到；" if lost else ""; last = {k: max((r for r in due if r[4:] in ks), default=None) for k, ks in (("season", ("Q1", "Q2", "Q3", "Q4")), ("half", ("H1", "FY")))}
+    # R1: the notice that ends the fund itself, not one that ends a seller's service
+    end = [(d, t) for d, t in notices(code) if d <= day and re.search(r"基金合同终止|财产清算|清算报告", t)]; may = [x for x in end if re.search("可能|提示", x[1])]; done = [x for x in end if x not in may]; x = done or may
+    put("R1", "有" if done else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) + ("；只是提示可能终止，还没有公告终止" if may and not done else "") or "公告标题里没有基金合同终止或清算", "基金公告标题")
     # R2
     y = max((r for d, r in published(code, day) if r.endswith("FY")), default=None); s = audit_opinion(report(code, y)) if y and on_file(code, y) else None
     put("R2", "没查到" if not s else "没有" if s == "标准无保留意见" else "有", f"{y} 年度报告的审计意见类型：{s}" if s else f"{y or '最近的年度报告'} 没有取到，或没有找到审计意见", "基金年度报告")
@@ -45,14 +48,14 @@ def flags(code, day, blocks):
     size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元" + (f"；{n['报告期']} 持有人 {n['户数']:,.0f} 户" if isinstance(n, dict) and n["户数"] else "")
     put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{max(bad)} 报告原文：{bad[max(bad)][:150]}…；" if bad else "已有的最近一年报告里，预警说明都没有这种情形；") + tail, "基金报告；7 规模和持有人")
     # R5 and R9: people still serving, from the latest report
-    bio = b[2]["最近一份报告里的简介"]; bio = bio["原文"] if isinstance(bio, dict) else ""; starts = first_days(bio); people = list(b[2]["现任"]) if isinstance(b[2]["现任"], dict) else []; known = len(starts) == len(people) > 0
+    bio = b[2]["最近一份报告里的简介"]; bio = bio["原文"] if isinstance(bio, dict) else ""; people = list(b[2]["现任"]) if isinstance(b[2]["现任"], dict) else []; serving = in_office(bio, people); starts = [d for _, d, _ in serving]; known = bool(serving)
     put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people) or '姓名没有取到'}，任职日期 {'、'.join(starts) or '没有取到'}", "2 基金经理")
     total = B.nav(code)[3]; season = {}
     for s in starts:
         y, k = int(s[:4]), (int(s[5:7]) - 1) // 3; a = total[total.index < f"{y}-{3 * k + 1:02d}-01"]; z = total[total.index <= f"{y}-{3 * k + 3:02d}-31"]; season[s] = (z.iloc[-1] / a.iloc[-1] - 1) * 100
-    years = [int(x) for x in re.findall(r"(?:- ?|\b)(\d{1,2}) ?年?(?=[^\d月日])", " ".join(re.findall(r"日 ?- ?(\d{1,2} ?年?.)", bio)))]
+    years = [int(y) if y == int(y) else y for _, _, y in serving if y is not None]
     hit = [s for s in starts if season[s] < -15]; fresh = [y for y in years if y < 2]
-    put("R9", "没查到" if not known or len(years) != len(people) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，当季基金收益 {season[s]:.2f}%" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
+    put("R9", "没查到" if not known or len(years) != len(serving) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，当季基金收益 {season[s]:.2f}%" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
     # R7
     notes = [n for n in notices(code) if n[0] <= day]; x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
     # R8
@@ -71,11 +74,14 @@ def flags(code, day, blocks):
 def gaps(code, day, blocks):
     """What is missing for this fund, in words the analyst can repeat."""
     out = []; b4, b5, b8 = blocks[4], blocks[5], blocks[8]; lack = lambda x: x in (None, B.LACK, [], {})
-    lost = [r for d, r in published(code, day)[-12:] if not on_file(code, r)]
+    due = [r for _, r in published(code, day)]; first = next((i for i, r in enumerate(due) if on_file(code, r)), 0); lost = [r for r in due[first:] if not on_file(code, r)]
     if lost: out.append(f"{'、'.join(lost)} 的定期报告已经公布，但没有取到")
     if lack(blocks[2]["现任"]): out.append("现任经理的履历和管过的其他基金")
     for k, w in (("现任经理任期内", "现任经理任期内的收益和风险"), ("和合同基准比", "和合同基准的比较")):
         if lack(blocks[3][k]): out.append(w)
+    x = blocks[3]["和合同基准比"]
+    end = lambda r: r[:4] + {"H1": "Q2", "FY": "Q4"}.get(r[4:], r[4:])      # reports of the same day
+    if not lack(x) and end(x["报告"]) < max(map(end, due)): out.append(f"和合同基准的比较只到 {x['报告']}，不是最近的表现")
     c = b4["完整持仓的公司特征"]["公司大小"]["覆盖占净值%"]; out.append(f"完整持仓里，有公司资料的只占净资产 {c}%，其余公司没有财务和估值")
     x = [f["名称"] for f in b5["公司"] if lack(f["财务"])]
     if x: out.append(f"前十大里没有财务的公司：{'、'.join(x)}")
