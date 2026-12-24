@@ -51,3 +51,17 @@ def test_denying_a_flag_found_by_code_does_not_lift_the_limit(tmp_path, monkeypa
 
 @pytest.mark.parametrize("part", ["conclusion", "chapter5"])
 def test_empty_part_is_found(tmp_path, monkeypatch, part): assert go(tmp_path, monkeypatch, **{part: ""})[2]["空的部分"] == [part]
+
+
+def test_frozen_data_cannot_be_changed_or_replaced(tmp_path, monkeypatch):
+    F = load("freeze"); monkeypatch.setattr(F, "HOME", tmp_path); out = F.freeze("v1", {"daily": ["000000"], "kept": ["000001"]}, lambda c: P | {"code": c})
+    p = F.load("v1", "000001"); assert p["text"] == P["text"] and p["flags"] == FLAGS and p["group"] == "kept" and p["data"] == "v1"
+    with pytest.raises(AssertionError): F.freeze("v1", {"daily": ["000000"]}, lambda c: P)
+    f = out / "000000/input.txt"; assert not f.stat().st_mode & 0o222; f.chmod(0o644); f.write_text(P["text"] + " ")
+    with pytest.raises(ValueError): F.load("v1", "000000")
+
+
+def test_nothing_is_sent_beyond_the_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "OUT", tmp_path); sent = []
+    with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 0.7, transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
+    assert not sent

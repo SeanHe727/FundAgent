@@ -17,7 +17,7 @@
 | Skill 1.0（五个问题，7 个文件） | `skills/fund_analyst/` |
 | 旧 skill，留作对照 | `skills/equity_fund/skill-v1.md` |
 | 当前流程的取数和九块资料 | `scripts/equity/`（主要是 `fetch10.py`、`report_text.py`、`build10.py`） |
-| 当前流程的模型输入、写报告、核对 | `scripts/equity/report/`（`prepare.py`、`write.py`、`check.py`） |
+| 当前流程的模型输入、写报告、核对 | `scripts/equity/report/`（`prepare.py` 组成输入，`freeze.py` 冻结，`write.py` 写报告，`check.py` 核对） |
 | 当前流程用到的模型连接和密钥读取 | `investment_agent/model_client.py`、`investment_agent/config.py` |
 | 早期代码，不是当前流程 | `scripts/` 顶层的文件、`investment_agent/` 的其他文件 |
 | 测试 | `tests/`（当前流程目前只有 `test_signs.py`、`test_holding_risk.py`、`test_equity_report.py`、`test_fund_facts.py` 和 `test_peers.py`） |

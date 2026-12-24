@@ -1,4 +1,4 @@
-"""Check finished reports against what the analyst was given: the input saved with the report, never the data as it is now. Records only, changes nothing. Usage: check.py CODE [...] -> data/equity/reports/CODE/check.json"""
+"""Check finished reports against what the analyst was given: the input saved with the report, never the data as it is now. Records only, changes nothing. Usage: check.py [--run RUN] CODE [...] -> check.json beside the report. Without --run: the first three reports, in data/equity/reports."""
 import json, re, sys
 from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -58,7 +58,9 @@ def check(code):
 
 
 if __name__ == "__main__":
-    for c in sys.argv[1:]:
+    codes = sys.argv[1:]
+    if codes[0] == "--run": OUT, codes = ROOT / "data/equity/runs" / codes[1], codes[2:]
+    for c in codes:
         o = check(c); print("####", c, {k: v for k, v in o.items() if not k.endswith("问题") and k != "晚于分析日期"}, "数字问题", len(o["数字问题"]), "引用问题", len(o["引用问题"]), "晚于", o["晚于分析日期"])
         for x in sorted(o["数字问题"], key=lambda x: x["种类"]): print("N", x["种类"], x["部分"], x["数字"], x["引用"], x["别的块里有"], "|", x["原句"][:260])
         for x in o["引用问题"]: print("C", x["引用"], x["问题"], "|", x["原句"][:160])

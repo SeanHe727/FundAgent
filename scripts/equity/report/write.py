@@ -1,12 +1,18 @@
-"""Write one report per fund with DeepSeek. Usage: write.py CODE [...]. One call per fund; a second only after a network error, a cut-off or an unreadable answer. Never rewrites because of content. Keeps everything in data/equity/reports/CODE/ and never overwrites a report."""
-import asyncio, datetime as dt, hashlib, json, re, sys, time
+"""Write one report per fund with DeepSeek, from frozen data only.
+
+    write.py RUN --data VERSION --budget USD CODE [...]
+
+One call per fund; a second only after a network error, a cut-off or an unreadable answer. Never rewrites because of content. Keeps
+everything in data/equity/runs/RUN/CODE/ and never overwrites a report. Nothing is sent when the worst case would pass the budget."""
+import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
 from pathlib import Path
 from typing import Literal
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT))
 from investment_agent.model_client import BASE_URL, SETTINGS, cost, deepseek_api_key, httpx, AsyncOpenAI, Agent, PromptedOutput, UnexpectedModelBehavior, OpenAIChatModel, DeepSeekProvider
 from pydantic import BaseModel, Field
 
-MODEL, OUT, CALLS, BUDGET, WORST = "deepseek-v4-pro", ROOT / "data/equity/reports", 2, 1.0, 0.2; SKILL = ROOT / "skills/fund_analyst"
+MODEL, OUT, CALLS, WORST = "deepseek-v4-pro", ROOT / "data/equity/runs", 2, 0.2      # WORST: dollars for one call, at the peak price
+RUNS = OUT; SKILL = ROOT / "skills/fund_analyst"
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
 IDS = tuple(f"R{i}" for i in range(1, 13)); CITED = "Markdown 正文，带〔资料块，日期〕引用"
 FLAG = "已公告清盘或终止合同 年报非标准审计意见 经理被立案或严重处罚 人数或净值预警 现任经理不到一年 买的和合同方向不符 改过业绩比较基准 规模一年翻倍 大跌时换经理且接手人经验不足 单个持有人占20%以上 前十大里有ST 限购或暂停申购".split()
@@ -70,15 +76,23 @@ async def write(p, transport=None, key=None):
             except Exception as e:
                 errors.append(type(e).__name__ + (f": {e}"[:300] if isinstance(e, UnexpectedModelBehavior) else ""))
                 if calls and calls[-1]["status"] in (400, 401, 402, 403, 422): break      # asking again would not help
-    meta = dict(status="ok" if report else "failed", code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), model_settings=SETTINGS, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent[0], errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), report=report and report.model_dump())
+    meta = dict(status="ok" if report else "failed", run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), model_settings=SETTINGS, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent[0], errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), report=report and report.model_dump())
     (out / "result.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1))
     if report: full = render(report, p); (out / "report_annotated.md").write_text(full); (out / "report_basic.md").write_text(plain(full))
     print({k: v for k, v in meta.items() if k != "report"}, "rating", report and report.rating, flush=True); return meta
 
 
-async def main(ready):
-    spent = sum(json.loads(f.read_text())["cost_usd"] for f in OUT.glob("*/result.json")); assert spent + len(sys.argv[1:]) * CALLS * WORST <= BUDGET + 0.21, f"spent {spent}"
-    await asyncio.gather(*(write(p) for p in ready))
+def spent(folder): return sum(json.loads(f.read_text())["cost_usd"] for f in folder.glob("*/result.json"))
+
+
+async def main(ready, budget, **kw):
+    worst = spent(OUT) + len(ready) * CALLS * WORST
+    if worst > budget: raise SystemExit(f"could cost up to {worst:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
+    return await asyncio.gather(*(write(p, **kw) for p in ready))
+
+
 if __name__ == "__main__":
-    sys.path.insert(0, str(Path(__file__).resolve().parent)); from prepare import prepare
-    asyncio.run(main([prepare(c) for c in sys.argv[1:]]))      # prepared first: the price decoder has its own event loop
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a = a.parse_args()
+    sys.path.insert(0, str(Path(__file__).resolve().parent)); from freeze import load
+    program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
+    OUT = RUNS / a.run; asyncio.run(main([load(a.data, c) | {"program": program} for c in a.codes], a.budget))

@@ -43,8 +43,11 @@ def other_fund(name):
     """Total return of another fund by its name, from the values fetched for the peer comparison; None when it is not there."""
     global CODE_OF
     if "CODE_OF" not in globals():
-        U = pd.read_csv(P.HOME / "universe.csv", dtype=str) if (P.HOME / "universe.csv").exists() else pd.DataFrame({"代码": [], "名称": []}); CODE_OF = {**{P.bare(n): c for c, n in zip(U.代码, U.名称)}, **dict(zip(U.名称, U.代码))}
-    f = P.HOME / "nav" / f"{CODE_OF.get(name) or CODE_OF.get(P.bare(name))}.json"; return P.growth(f) if f.exists() else None
+        U = pd.read_csv(P.HOME / "universe.csv", dtype=str) if (P.HOME / "universe.csv").exists() else pd.DataFrame({"代码": [], "名称": []}); L = [pd.read_csv(f, dtype=str) for f in sorted((S.ROOT / "data/equity/lists").glob("*/names.csv"))[-1:]]; CODE_OF = {}      # a name can belong to a code without values, so only codes with values count
+        for x in (*L, U):
+            for c, n in zip(x.代码, x.名称.fillna("")):
+                if (P.HOME / "nav" / f"{c}.json").exists(): CODE_OF[P.bare(n)] = c
+    c = CODE_OF.get(P.bare(name)); return P.growth(P.HOME / "nav" / f"{c}.json") if c else None
 
 
 def holders(c, d, first):
@@ -105,6 +108,7 @@ def firm(code, name, w, last, dates, check):
     if b:
         rep = {p: v for p, v in json.loads(b)["result"]["data"]["report_list"].items() if str(v["publish_date"]) <= last.replace("-", "")}; per = sorted(rep, reverse=True); pick = [x for x in per[:1] + [f"{y}1231" for y in range(2025, 2021, -1)] if x in rep]; f["财务"] = []
         for p in dict.fromkeys(pick): v = {x["item_title"]: x["item_value"] for x in reversed(rep[p]["data"])}; f["财务"].append({"报告期": p, "公布日期": str(rep[p]["publish_date"]), **{k: r2(v[k]) if v.get(k) not in (None, "", "--") else LACK for k in KEEP}})
+        num = lambda v, k: r2(v[k]) if v.get(k) not in (None, "", "--") else LACK; f["近几期累计同比增长%"] = [{"报告期": p, "营业总收入": num(v, "营业总收入增长率"), "归母净利润": num(v, "归属母公司净利润增长率")} for p in per[:6] for v in [{x["item_title"]: x["item_value"] for x in reversed(rep[p]["data"])}]]
         check += [(code, p, str(rep[p]["publish_date"]), dates[(code, p)]) for p in rep if dates.get((code, p))]
     for k in ("PE", "PB"):
         v = ratio(code, k, last); f[k] = LACK
