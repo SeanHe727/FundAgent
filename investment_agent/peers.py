@@ -55,6 +55,7 @@ def window(W, start, last):
 
     The base is the last day before start, or start itself for a fund that began that day."""
     before = W.index[W.index < start]
+    if not len(before) and W.index[0] > start: raise ValueError(f"the table starts on {W.index[0]}, after {start}")
     W = W[(W.index >= (before[-1] if len(before) else start)) & (W.index <= last)]
     W = W.loc[:, W.iloc[:2].notna().any()]
     moves = W.pct_change(fill_method=None).iloc[1:]
@@ -141,6 +142,6 @@ def standing(W, code, last, windows, exclude=(), sure=(), house=()):
         out["单日涨跌异常_已去掉"][name] = jumped(W, start, last)
         near, found = (peers, left_out) if start >= year else similar(W, code, last, exclude, sure, house, start=start)
         x = compare(W, code, [c for c, _ in near], start, last) if near else None
-        out["和最像的基金比"][name] = x and {"相似度": [near[-1][1], near[0][1]], "够像的基金": found["够像的基金"], **x}
+        out["和最像的基金比"][name] = x and {"相似度": [near[-1][1], near[0][1]], "够像的基金": found["够像的基金"], "名单": near, **x}
         out["和全部主动股票基金比"][name] = compare(W, code, equity_like(moves, sure), start, last)
     return out

@@ -15,7 +15,12 @@ from investment_agent.peers import standing, table, total_return
 
 HOME = S.ROOT / "data/equity/peers"
 LACK = "缺"
-FIRST = "2020-06-01"      # five years back from the first day to be compared, and one more for choosing peers
+FIRST = "2010-01-01"      # early enough for the first day in office of nearly every manager; an earlier one stops the program
+
+
+def version():
+    """Changes whenever the comparison is worked out in another way, so that an old result is not taken for a new one."""
+    return hashlib.sha1(b"".join((S.ROOT / f).read_bytes() for f in ("investment_agent/peers.py", "scripts/equity/compare_peers.py"))).hexdigest()[:12]
 
 
 def growth(path):
@@ -31,7 +36,7 @@ def growth(path):
 def load():
     """W for every downloaded fund. Kept in a cache until a file or the way of reading it changes."""
     files = sorted((HOME / "nav").glob("*.json")); cache = HOME / "table.pkl"
-    made = [len(files), hashlib.sha1((S.ROOT / "investment_agent/peers.py").read_bytes()).hexdigest()]
+    made = [len(files), version()]
     if cache.exists() and cache.stat().st_mtime > max(f.stat().st_mtime for f in files):
         W = pd.read_pickle(cache)
         if W.attrs.get("made") == made: return W
@@ -57,16 +62,16 @@ def one_class(U, codes):
 
 
 def for_packet(code, last):
-    """What the analyst gets from a saved result, or None if there is none for this day. The most alike funds are compared over the last
+    """What the analyst gets from a saved result, or None if there is none for this day and this version of the program. The most alike funds are compared over the last
     year and the present manager's time, the whole pool over every window."""
     f = HOME / "result" / f"{code}.json"; x = json.loads(f.read_text()) if f.exists() else {}
-    if x.get("截止日") != last: return None
+    if x.get("截止日") != last or x.get("程序版本") != version(): return None
     place = lambda t: t and {**({"相似度": "{} 到 {}".format(*t["相似度"])} if "相似度" in t else {}), "共几只": t["共几只"], "中途消失": t["其中中途消失"], **{k: {**v, "名次": f"{v['名次']}/{t['共几只']}"} for k, v in t.items() if isinstance(v, dict)}}
     near = x["最像的基金"]
     return {"怎么挑的": "最像的基金：去掉大盘共同涨跌以后，每天涨跌最接近的主动股票基金，不看赚了多少；近1年按最近一年挑，任期内按整个任期挑，所以两份名单不同；" + ("去掉了同一经理的其他基金" if isinstance(x["经理"], list) else "没有经理姓名，同一经理的其他基金可能还在里面"),
             "怎么看": "名次 1 表示收益最高、回撤最小、波动最小；同类名单会随算法小变，名次看大致位置；全部主动股票基金里包括中途消失的，最像的基金只有现在还在的；名单只有有评级的基金，成立不到三年的多数不在",
             "近1年够像的基金数": x["挑选"].get("够像的基金"), "近1年最像的十只": [f"{p['代码']} {p['名称']}" for p in near[:10]], **({"提醒": x["挑选"]["提醒"]} if "提醒" in x["挑选"] else {}),
-            "和最像的基金比": {k: place(v) for k, v in x["和最像的基金比"].items() if v and (k == "近1年" or "任期内" in k)} or LACK, "和全部主动股票基金比": {k: place(v) for k, v in x["和全部主动股票基金比"].items() if v}}
+            "和最像的基金比": {k: place(v) or "没有够像的基金，不能比" for k, v in x["和最像的基金比"].items() if k == "近1年" or "任期内" in k}, "和全部主动股票基金比": {k: place(v) for k, v in x["和全部主动股票基金比"].items() if v}}
 
 
 def windows(code, last):
@@ -82,8 +87,10 @@ def look(code, day, W, names, managers, sure):
     team = managers.get(code, set()); same = [c for c, m in managers.items() if m & team and c != code]; house = [c for c, n in names.items() if n[:2] == names.get(code, "")[:2] and c != code]
     start = windows(code, last); x = standing(W, code, last, start, same, sure, house)
     x["最像的基金"] = [{"代码": c, "名称": names.get(c), "相似度": v} for c, v in x["最像的基金"]]
+    for t in x["和最像的基金比"].values():
+        if t: t["名单"] = [f"{c} {names.get(c)} {v}" for c, v in t["名单"]]
     x["挑选"] = {k: [f"{c} {names.get(c)}" for c in v] if isinstance(v, list) else v for k, v in x["挑选"].items()}
-    return {"代码": code, "名称": names.get(code), "截止日": last, "经理": sorted(team) or "缺，没有按经理去掉基金", "各段起点": start, "说明": "“最像的基金”是最近一年的名单；更长的时段按整段时间的涨跌另外挑选", **x}
+    return {"程序版本": version(), "代码": code, "名称": names.get(code), "截止日": last, "经理": sorted(team) or "缺，没有按经理去掉基金", "各段起点": start, "说明": "“最像的基金”是最近一年的名单；更长的时段按整段时间的涨跌另外挑选", **x}
 
 
 if __name__ == "__main__":

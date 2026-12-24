@@ -52,10 +52,14 @@ def test_same_manager_is_left_out(W):
 
 def test_long_windows_have_their_own_peers(W):
     """F0 to F9 do what T1 does only since June 2025."""
-    turn = "2025-06-02"; X = W.copy(); r = np.random.default_rng(8)
+    turn = "2025-06-02"; X = W.drop(columns="COPY"); r = np.random.default_rng(8)
     for i in range(10): X[f"F{i}"] = grow(MARKET + np.where(np.array(DAYS) < turn, FOOD, TECH) + r.normal(0, .001, N))
     x = standing(X, "T1", LAST, {"近1年": "2025-12-22", "任期": "2024-02-01"}); assert all(c[0] == "F" for c, _ in x["最像的基金"][:10])
     assert x["和最像的基金比"]["近1年"]["相似度"][1] > x["和最像的基金比"]["任期"]["相似度"][1]
+
+
+def test_a_window_older_than_the_table_is_refused(W):
+    with pytest.raises(ValueError): compare(W, "T1", ["T2"], "2020-01-01", LAST)
 
 
 def test_too_few_peers_is_said(W): assert "提醒" in similar(W[["T1", "T2", "T3"] + [f"F{i}" for i in range(25)]], "T1", LAST)[1]
