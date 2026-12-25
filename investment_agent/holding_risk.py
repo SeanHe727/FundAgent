@@ -13,7 +13,7 @@ def risk(s, start):
     out = {"年化波动%": r2(x.pct_change().dropna().std() * 252**.5 * 100), "最大回撤%": r2(dd.min() * 100), "回撤最低日": low, "回撤前高点": peak}
     if dd.min() >= 0: return out
     back = x[low:][x[low:] >= x[peak]]
-    if len(back): return {**out, "恢复日": back.index[0], "从前高点到恢复的天数": days(peak, back.index[0])}
+    if len(back): return {**out, "恢复日": back.index[0], "从前高点到恢复的天数": days(peak, back.index[0]), "从最低点到恢复的天数": days(low, back.index[0])}
     return {**out, "恢复日": f"到 {x.index[-1]} 还没有恢复", "最后一天比前高点低%": r2((x.iloc[-1] / x[peak] - 1) * 100)}
 
 

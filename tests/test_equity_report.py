@@ -65,3 +65,13 @@ def test_nothing_is_sent_beyond_the_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(W, "OUT", tmp_path); sent = []
     with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 0.7, transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
     assert not sent
+
+
+def test_page_footer_is_taken_out_of_a_sentence():
+    spec = importlib.util.spec_from_file_location("equity_text", HERE.parent / "report_text.py"); R = importlib.util.module_from_spec(spec); spec.loader.exec_module(R)
+    page = lambda n: f"某某混合型证券投资基金2026 年中期报告 第{n}页 共57页"
+    assert R.clean("\n".join(["本基金未发生", page(1), "这种情形。", page(2), "另一句。", page(3)])) == "本基金未发生\n这种情形。\n另一句。"
+
+
+def test_report_names_in_chinese_are_found_in_the_block():
+    label, forms = C.periods("2026年三季报")[0]; assert "2026年三季报" in forms and "2026Q3" in forms and "2025年年报" in C.periods("2025年年报")[0][1]

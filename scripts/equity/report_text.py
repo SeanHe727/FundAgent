@@ -5,7 +5,7 @@ CN = r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef“”‘’]"
 
 def clean(text):
     """Page headers, page numbers and the table of contents out. A header is a short line that ends in the report's name and comes back on at least three pages."""
-    lines = [re.sub(r"[ \t\xa0]+", " ", l).strip() for l in text.splitlines()]; key = lambda l: re.sub(r"\s+", "", l); n = collections.Counter(map(key, lines))
+    lines = [re.sub(r"[ \t\xa0]+", " ", l).strip() for l in text.splitlines()]; key = lambda l: re.sub(r"(?<=报告)第\d+页[，,]?共\d+页$", "", re.sub(r"\s+", "", l)); n = collections.Counter(map(key, lines))
     header = lambda l: len(key(l)) < 70 and re.search(r"20\d\d年?(年|第.季度|中期|半年度|年度)*报告(全文|正文)?$", key(l)) and n[key(l)] >= 3
     return "\n".join(l for l in lines if not re.fullmatch(r"第?\d+页?[，,]?(共|/)?\d*页?", key(l)) and not header(l) and "......" not in l)
 

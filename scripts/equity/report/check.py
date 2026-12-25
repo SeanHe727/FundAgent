@@ -4,6 +4,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from signs import UNIT, matches, numbers, sign_fits, tidy
 ROOT = Path(__file__).resolve().parents[3]; OUT = ROOT / "data/equity/reports"; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
+REPORTS = {"Q1": "一季报", "Q2": "二季报", "Q3": "三季报", "Q4": "四季报", "H1": "中报", "FY": "年报"}
 SKIP = [r"〔[^〕]*〕", r"20\d\d ?[年/-] ?\d{1,2} ?[月/-] ?\d{1,2} ?日?", r"20\d\d ?年? ?(?:Q[1-4]|H[12]|FY)", r"20\d\d ?(?:年|至|到|—|-|~)", r"\d{1,2} ?月(?: ?\d{1,2} ?日)?", r"(?:中证|沪深|国证|上证|科创|创业板|深证|中证A) ?\d+", r"(?<![\u4e00-\u9fffA-Za-z])A ?\d+(?![\d.]| ?[%％])", r"(?<!\d)\d{6}(?!\d)", r"R\d+", r"近 ?\d+ ?[年个]", r"第 ?\d+", r"前 ?\d+ ?(?:大|名|只|家)", r"(?m)^\s*\d+[.、]", r"\d+ ?个?季度", r"[Tt]\+\d"]
 
 
@@ -11,7 +12,7 @@ def periods(s):
     """Dates and report periods in a citation, as (label, forms to look for in the block)."""
     out = [(m[0], ["-".join((m[1], f"{int(m[2]):02d}", f"{int(m[3]):02d}")), f"{m[1]}{int(m[2]):02d}{int(m[3]):02d}"]) for m in re.finditer(r"(20\d\d) ?[年/-] ?(\d{1,2}) ?[月/-] ?(\d{1,2})", s)]
     for a, e, names in (("Q1", "03-31", "一季|1 ?季|第一季度|Q1"), ("Q2", "06-30", "二季|第二季度|Q2"), ("H1", "06-30", "中报|半年|中期|H1"), ("Q3", "09-30", "三季|第三季度|前三季|Q3"), ("Q4", "12-31", "四季|第四季度|Q4"), ("FY", "12-31", "年报|年度报告|全年|FY")):
-        out += [(m[0], [f"{m[1]}{a}", f"{m[1]}-{e}", f"{m[1]}{e.replace('-', '')}"]) for m in re.finditer(rf"(20\d\d) ?年? ?(?:{names})", s)]
+        out += [(m[0], [f"{m[1]}{a}", f"{m[1]}年{REPORTS[a]}", f"{m[1]}-{e}", f"{m[1]}{e.replace('-', '')}"]) for m in re.finditer(rf"(20\d\d) ?年? ?(?:{names})", s)]
     return out
 
 
