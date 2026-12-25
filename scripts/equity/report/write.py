@@ -34,7 +34,7 @@ def setting(kind): return {**SETTING, "openai_reasoning_effort": EFFORT[kind][0]
 def worst_call():
     """Dollars for the dearest call, a review: a longer input than any so far and the longest answer allowed, at the peak price if the next hour touches it."""
     t = dt.datetime.now(dt.timezone.utc); peak = is_peak(t) or is_peak(t + dt.timedelta(hours=1))
-    return (120_000 * PRICES[MODEL][1] + EFFORT["review"][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
+    return (60_000 * PRICES[MODEL][1] + EFFORT["review"][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
 
 
 IDS = tuple(f"R{i}" for i in range(1, 13)); RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
@@ -150,13 +150,13 @@ def corrected(chapters, e, review):
     return [t[k] for k in CHAPTERS], Ending(summary=t["摘要"], conclusion=t["结论"], main_reasons=[x for x in t["主要原因"].split("\n") if x.strip()], rating=review.rating, contract=review.contract or e.contract), left
 
 
-DOUBT = "风险|不确定|疑问|无法判断|资料不足|没有资料|可能"      # words that a warning or a doubt usually has
+DOUBT = ("风险", "不确定", "疑问", "无法判断", "资料不足", "没有资料", "可能")      # words that a warning or a doubt usually has
 
 
-def to_look_at(e, review):
+def to_look_at(e, review, left=()):
     """What a person should see for themselves: warnings, doubts and whole sentences taken away, another rating, another red flag."""
-    softer = lambda c: c.warning.strip() or re.search(DOUBT, c.original) and not re.search(DOUBT, c.revised)
-    out = [dict(what="删掉或减弱了提醒" if softer(c) else "删掉了一句", **c.model_dump()) for c in review.corrections if softer(c) or not c.revised.strip()]
+    softer = lambda c: c.warning.strip() or any(c.revised.count(w) < c.original.count(w) for w in DOUBT)
+    out = [dict(what="删掉或减弱了提醒" if softer(c) else "删掉了一句", **c.model_dump()) for c in review.corrections if c not in left and (softer(c) or not c.revised.strip())]
     if review.rating != e.rating: out.append(dict(what=f"档位从{e.rating}改成{review.rating}", why=review.rating_reason))
     if review.contract and review.contract.status != e.contract.status: out.append(dict(what=f"红旗第 6 条从{e.contract.status}改成{review.contract.status}", why=review.contract.evidence))
     return out
@@ -249,7 +249,7 @@ async def write(p, transport=None, key=None):
     long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
     spent_on = lambda c: {k: c["body"].get("usage", {}).get(k) for k in ("prompt_tokens", "prompt_cache_hit_tokens", "completion_tokens")}
-    meta = dict(status="ok" if report else "failed", checked=bool(review), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, report=report, first_report=first)
+    meta = dict(status="ok" if report else "failed", checked=bool(review), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
         note = "；".join(([] if review else ["这份报告没有经过第二遍检查"]) + ([f"第二遍检查提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None

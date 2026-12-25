@@ -86,6 +86,11 @@ def test_a_warning_taken_away_is_listed(tmp_path, monkeypatch):
     assert [x["what"] for x in meta["to_look_at"]] == ["删掉或减弱了提醒"] * 2 + ["档位从观察改成不建议", "红旗第 6 条从没有改成没查到"] and meta["to_look_at"][1]["warning"] == "没有依据"
 
 
+def test_one_of_two_warnings_taken_away_is_listed():
+    review = W.Review(corrections=[W.Correction(**fix(ONE, "最大的风险是甲，乙也构成明显疑问。", "最大的风险是甲。"))], rating="观察", rating_reason="没有变", contract=None); e = W.Ending(**ENDING)
+    assert len(W.to_look_at(e, review)) == 1 and not W.to_look_at(e, review, review.corrections)
+
+
 def test_red_flags_come_from_the_program_except_the_sixth(tmp_path, monkeypatch):
     changed = dict(status="有", evidence="改后", source="持仓"); meta, _, found, _ = go(tmp_path, monkeypatch, flags=FLAGS | {"R4": {"结果": "有", "依据": "", "出处": ""}}, s6_write=[dict(rating="值得考虑")], sreview=[dict(rating="值得考虑", contract=changed)])
     f = {x["id"]: x for x in meta["report"]["red_flags"]}; assert list(f) == NUMBERS and f["R3"]["status"] == "没查到" and f["R4"]["status"] == "有" and f["R6"] == dict(id="R6", **changed) and f["R7"]["evidence"] == "依据R7"
