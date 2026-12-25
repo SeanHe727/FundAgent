@@ -98,7 +98,7 @@ def render(r, p, note=None):
     no_title = lambda s, t: re.sub(rf"\A\s*#*\s*\**{re.escape(t)}\**\s*\n", "", s).strip()
     x = [f"# {p['name']}（{p['code']}）分析报告", f"分析日期：{p['day']}　　档位：**{r.rating}**", *([f"> {note}"] if note else []), "## 摘要", no_title(r.summary, "摘要")]
     for i, t in enumerate(CHAPTERS, 1): x += [f"## {t}", no_title(getattr(r, f"chapter{i}"), t)]
-    x += ["## 结论", no_title(r.conclusion, "结论")]
+    x += ["## 结论", re.sub(r"\A\s*#+\s*结论[^\n]*\n", "", no_title(r.conclusion, "结论")).strip()]
     cell = lambda s: s.replace("|", "／").replace("\n", " ")
     x += ["## 红旗检查", "| 编号 | 红旗 | 结果 | 依据 | 出处 |\n| --- | --- | --- | --- | --- |\n" + "\n".join(f"| {f.id} | {FLAG[int(f.id[1:]) - 1]} | {f.status} | {cell(f.evidence)} | {cell(f.source)} |" for f in r.red_flags), "## 档位的主要原因", "\n".join(f"- {c}" for c in r.main_reasons)]
     return "\n\n".join(x) + "\n"
