@@ -1,11 +1,12 @@
 """Build what the analyst reads for one fund: analysis date, red flags already checked by code, and eight of the nine blocks in full (not the manager's own words). Offline; the packets are never changed.
 
-Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken."""
+Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken; gaps between returns, time in office and the days a comparison covers are written out next to the numbers they come from."""
 import json, re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
 import build10 as B
 from investment_agent.fund_facts import audit_opinion, denies_large_holder, distinct, in_office, readable, section
+from investment_agent.spelled_out import large_holders, paid_by_manager, spell_out
 
 TEN = ROOT / "data/equity/ten"; TAKEN = "2026-12-22 至 23"
 NAMES = {1: "基金档案", 2: "基金经理", 3: "业绩和风险", 4: "持仓", 5: "持有的公司", 6: "经理原话", 7: "规模和持有人", 8: "同类和大盘背景", 9: "程序估算"}
@@ -15,6 +16,12 @@ dumps = lambda x: json.dumps(x, ensure_ascii=False, separators=(",", ":"))
 
 def on_file(code, kind): return (TEN / f"text/{code}/{kind}.txt").exists()
 def report(code, kind): return squeeze(B.R.clean((TEN / f"text/{code}/{kind}.txt").read_text()))
+
+
+def holders(code, kind, s):
+    """The section on holders above 20% (s, without spaces) with its table written out, or as it is when the table cannot be read with certainty."""
+    t = B.R.clean((TEN / f"text/{code}/{kind}.txt").read_text()); at = [m.end() for m in re.finditer(r"\s*".join("达到或超过20%的情况"), t)]; x = at and large_holders(t[at[-1]:]); rest = s.split("产品特有风险", 1)
+    return x + ("。产品特有风险" + rest[1] if len(rest) == 2 else "") if x else s
 
 
 def published(code, day):
@@ -55,7 +62,7 @@ def flags(code, day, blocks):
     old = f"{int(q[:4]) - 1}{q[4:]}"; r = size.get(old) and size[q] / size[old]; put("R8", "没查到" if not r else "有" if r >= 2 else "没有", (f"{old} {size[old] / 1e4:,.0f} 万元，" if r else f"没有 {old} 的规模，") + f"{q} {size[q] / 1e4:,.0f} 万元", "7 规模和持有人")
     # R10
     said = {r: section(report(code, r), "单一投资者持有基金份额比例达到或超过20%的情况") if on_file(code, r) else None for r in (last["half"], last["season"]) if r}
-    put("R10", "没查到" if not said or any(s is None for s in said.values()) else "没有" if all(map(denies_large_holder, said.values())) else "有", "；".join(f"{r}：{(s or ('没找到这一节' if on_file(code, r) else '报告没有取到'))}" for r, s in said.items()), "基金报告")
+    put("R10", "没查到" if not said or any(s is None for s in said.values()) else "没有" if all(map(denies_large_holder, said.values())) else "有", "；".join(f"{r}：{(s and (s if denies_large_holder(s) else holders(code, r, s)) or ('没找到这一节' if on_file(code, r) else '报告没有取到'))}" for r, s in said.items()), "基金报告")
     # R11
     top = b[4]["每季前十大"][0]; x = [s["名称"] for s in top["股票"] if "ST" in s["名称"].upper()]; put("R11", "有" if x else "没有", f"{top['季度末']} 前十大" + ("里有 " + "、".join(x) if x else "的名称里没有 ST"), "4 持仓")
     # R12: a limit not followed by a resumption; closures for Hong Kong holidays or bad weather end by themselves
@@ -76,7 +83,7 @@ def gaps(code, day, blocks):
     x = blocks[3]["和合同基准比"]
     end = lambda r: r[:4] + {"H1": "Q2", "FY": "Q4"}.get(r[4:], r[4:])      # reports of the same day
     if not lack(x) and end(x["报告"]) < max(map(end, due)): out.append(f"和合同基准的比较只到 {x['报告']}，不是最近的表现")
-    c = b4["完整持仓的公司特征"]["公司大小"]["覆盖占净值%"]; out.append(f"完整持仓里，有公司资料的只占净资产 {c}%，其余公司没有财务和估值")
+    c = b4["完整持仓的公司特征"]["公司大小"]["覆盖占净值%"]; out.append(f"完整持仓里，有公司资料的只占净资产 {c}%，其余公司没有财务和估值" + ("；所以整只基金持有的公司偏大还是偏小、偏贵还是便宜，都不能判断" if c < 50 else ""))
     if lack(blocks[2]["离任经理"]) or any(r["经理"] == "姓名没有读到" for r in blocks[2]["离任经理"] if isinstance(r, dict)): out.append("有离任经理的姓名没有读到")
     x = [f["名称"] for f in b5["公司"] if lack(f["财务"])]
     if x: out.append(f"前十大里没有财务的公司：{'、'.join(x)}")
@@ -98,6 +105,9 @@ def prepare(code, everything=False):
     for f in blocks[5]["公司"]:
         if isinstance(f["股价_后复权"], dict): p = B.price(f["代码"]); f["股价_后复权"]["最后交易日"] = p.index[p.index <= day][-1]
     changes.append(f"股价涨跌本来就算到 {day}，只把标注的最后交易日改对"); blocks[1]["费率取得日期"] = TAKEN; blocks[1]["新浪现在的基准取得日期"] = TAKEN; blocks[2]["现任经理名单取得日期"] = TAKEN; changes.append("费率、新浪现在的基准、现任经理名单注明取得日期")
+    bio = blocks[2]["最近一份报告里的简介"]; now = blocks[2]["现任"]; spell_out(blocks, in_office(bio["原文"], list(now)) if isinstance(bio, dict) and isinstance(now, dict) else [], day); changes.append("写出基金和指数、合同基准的差距，经理任职多久，同类比较各是哪段时间")
+    r = max((r for _, r in published(code, day) if on_file(code, r)), key=lambda r: r[:4] + {"H1": "Q2", "FY": "Q4"}.get(r[4:], r[4:]), default=None); x = r and paid_by_manager(section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明"))
+    if x: blocks[1]["由基金管理人承担的费用"] = {"报告": r, "原文": x}
     late = []      # nothing published after the analysis date, block by block
     def walk(x, path):
         if isinstance(x, dict):
