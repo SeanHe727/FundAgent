@@ -17,8 +17,8 @@ from .fund_analyst_draft import MAX_RETRIES, PROMPT_VERSION, FundAnalysis, FundP
 
 BASE_URL = "https://api.deepseek.com"
 SETTINGS = OpenAIChatModelSettings(max_tokens=32000, timeout=600, openai_reasoning_effort="high", framing_announcement="never", extra_body={"thinking": {"type": "enabled"}})     # temperature has no effect while thinking; "never": the framework's own note would go in front of a correction request and make the provider's prompt cache miss
-# US dollars per million tokens (cache hit, cache miss, output) off-peak; peak is double. api-docs.deepseek.com/quick_start/pricing, read 2026-12-22
-PRICES = {"deepseek-v4-pro": (0.022, 0.66, 1.98)}
+# US dollars per million tokens (cache hit, cache miss, output) off-peak; peak is double. api-docs.deepseek.com/quick_start/pricing, read 2026-12-24
+PRICES = {"deepseek-v4-pro": (0.022, 0.66, 1.98), "deepseek-flash": (0.003, 0.15, 0.6)}
 
 
 def is_peak(t):

@@ -1,6 +1,6 @@
 """Write one report per fund with DeepSeek, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--settle] CODE [...]
 
 One call per fund; a second only after a network error, a cut-off or an unreadable answer. Never rewrites because of content. Keeps
 everything in data/equity/runs/RUN/CODE/ and never overwrites a report. Nothing is sent when the worst case would pass the budget.
@@ -9,10 +9,11 @@ import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, ti
 from pathlib import Path
 from typing import Literal
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT))
-from investment_agent.model_client import BASE_URL, SETTINGS, cost, deepseek_api_key, httpx, AsyncOpenAI, Agent, PromptedOutput, UnexpectedModelBehavior, OpenAIChatModel, DeepSeekProvider
+from investment_agent.model_client import BASE_URL, PRICES, SETTINGS, cost, deepseek_api_key, httpx, AsyncOpenAI, Agent, PromptedOutput, UnexpectedModelBehavior, OpenAIChatModel, DeepSeekProvider
 from pydantic import BaseModel, Field
 
-MODEL, OUT, CALLS, WORST = "deepseek-v4-pro", ROOT / "data/equity/runs", 2, 0.2      # WORST: dollars for one call, at the peak price
+MODEL, OUT, CALLS = "deepseek-v4-pro", ROOT / "data/equity/runs", 2
+worst_call = lambda: 2 * (100_000 * PRICES[MODEL][1] + SETTINGS["max_tokens"] * PRICES[MODEL][2]) / 1e6      # dollars for one call at the peak price: a longer input than any so far and the longest answer allowed
 RUNS = OUT; SKILL = ROOT / "skills/fund_analyst"
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
 IDS = tuple(f"R{i}" for i in range(1, 13)); CITED = "Markdown 正文，带〔资料块，日期〕引用"
@@ -87,15 +88,15 @@ def spent(folder): return sum(json.loads(f.read_text())["cost_usd"] for f in fol
 
 
 async def main(ready, budget, **kw):
-    worst = spent(OUT) + len(ready) * CALLS * WORST
+    worst = spent(OUT) + len(ready) * CALLS * worst_call()
     if worst > budget: raise SystemExit(f"could cost up to {worst:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
     return await asyncio.gather(*(write(p, **kw) for p in ready))
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     sys.path.insert(0, str(Path(__file__).resolve().parent)); from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
-    OUT = RUNS / a.run; ready = [load(a.data, c) | {"program": program} for c in a.codes]
+    OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
     asyncio.run(main(ready, a.budget))

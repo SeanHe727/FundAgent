@@ -75,3 +75,8 @@ def test_page_footer_is_taken_out_of_a_sentence():
 
 def test_report_names_in_chinese_are_found_in_the_block():
     label, forms = C.periods("2026年三季报")[0]; assert "2026年三季报" in forms and "2026Q3" in forms and "2025年年报" in C.periods("2025年年报")[0][1]
+
+
+def test_the_model_can_be_changed(tmp_path, monkeypatch):
+    dear = W.worst_call(); monkeypatch.setattr(W, "MODEL", "deepseek-flash"); meta, sent, _, _ = go(tmp_path, monkeypatch)
+    assert sent[0]["model"] == meta["model"] == "deepseek-flash" and sent[0]["thinking"] == {"type": "enabled"} and sent[0]["reasoning_effort"] == "high" and W.worst_call() < dear / 2
