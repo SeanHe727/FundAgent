@@ -1,5 +1,5 @@
 """Reads one fund report's text (already extracted from its PDF) and takes out the manager's words, the trading totals and the manager's own holding. No network."""
-import collections, re
+import collections, html, re
 CN = r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef“”‘’]"
 
 
@@ -33,6 +33,25 @@ def holdings(t):
     x = re.sub(r"\s+", " ", between(t, r"\n\s*[\d.]+ ?(报告)?" + loose("期末按公允价值占基金资产净值比例大小排序的") + r"\s*(前十名|所有)\s*" + loose("股票投资明细") + r"[^\n]*\n", r"\n\s*[\d.]+ ?(报告期末积极投资|报告期内股票投资组合的重大变动|(报告)?期末按债券品种)"))
     out = [(int(i), c, n.replace(" ", ""), float(q.replace(",", "")), float(re.sub("[, ]", "", v)), float(w)) for i, c, n, q, v, w in re.findall(r"(?<!\S)(\d{1,3}) H?(\d{6}|\d{5}|[A-Z]{1,5})(?:\.HK)? (.{1,40}?) ([\d,]+(?:\.\d+)?) ([\d,]+\. ?\d ?\d) (\d+\.\d\d)(?!\S)", x)]
     return out
+def trades(t):
+    """(bought, sold) as printed, largest first: code, name, amount, share of net assets at the start. None when a table is not found or a row
+    before the last could not be read, which shows as a gap in the numbering. Hong Kong codes keep five digits (H00700 -> 00700)."""
+    head = [[m.end() for m in re.finditer(loose(f"累计{w}金额超出期初基金资产净值"), t)] for w in ("买入", "卖出")]
+    if not all(head) or head[0][-1] > head[1][-1]: return None
+    i, j = head[0][-1], head[1][-1]; end = re.compile(loose("买入股票") + r"\s*的?\s*" + loose("成本")).search(t, j); out = []
+    if not end: return None
+    for part in (t[i:j], t[j:end.start()]):
+        x = re.findall(r"(?<!\S)(\d{1,4}) H?(\d{6}|\d{5})(?:\.HK)? ((?:(?! \d+\.\d\d ).){1,30}?) ([\d,]+\.\d\d) (\d+\.\d\d)(?!\S)", re.sub(r"\s+", " ", part))
+        if not x or [int(r[0]) for r in x] != list(range(1, len(x) + 1)): return None
+        out.append([(c, n.replace(" ", ""), money(v), float(w)) for _, c, n, v, w in x])
+    return tuple(out)
+def fund_page(page):
+    """(steps of the purchase fee before discounts, scope of investment) from the HTML of Tonghuashun's page on one fund; None for what is not there."""
+    clear = lambda s: re.sub(r"\s+", "", html.unescape(re.sub(r"<[^>]+>", "", s))); after = lambda title: (m := re.search(rf'<p class="name">{title}</p>(.*?)(?:<p class="name">|\Z)', page, re.S)) and m[1] or ""
+    steps = [[clear(v) for v in re.findall(r"<li.*?>(.*?)</li>", u, re.S)][:2] for u in re.findall(r'<ul class="data">(.*?)</ul>', after("申购费率（前端）"), re.S)]
+    scope = re.search(r'<div class="g-article">(.*?)</div>', after("投资范围"), re.S); return steps or None, scope and clear(scope[1]) or None
+
+
 def hk_industries(t):
     x = re.sub(r"\s+", " ", between(t, r"\n\s*[\d.]+ ?报告期末(按行业分类的港股通|港股通按行业分类的)投资?股票投资组合\s*\n", r"\n\s*(合计 |[\d.]{3,} ?报告期末)")); x = x[x.find("（%）") + 3:]
     return {re.sub(r"\s|^[A-Z] ", "", a): float(w) for a, w in re.findall(r"(?<!\S)((?:[A-Z] )?[\u4e00-\u9fff][\u4e00-\u9fff、\s]*?) [\d,]+\.\d\d ([\d.]+)(?!\S)", x) if float(w) > 0}

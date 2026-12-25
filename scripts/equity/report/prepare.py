@@ -1,6 +1,6 @@
 """Build what the analyst reads for one fund: eight of the nine blocks (not the manager's own words) and the red flags already checked by code, turned into a sheet of seven parts (investment_agent/fund_sheet.py). Offline; the packets are never changed.
 
-Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken; gaps between returns, time in office and the days a comparison covers are written out next to the numbers they come from."""
+Differences from the saved packets, listed in `changes`: the last trading day of share prices is given as the day really used; snapshots carry the day they were taken; gaps between returns, time in office and the days a comparison covers are written out next to the numbers they come from."""
 import json, re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
@@ -77,7 +77,7 @@ def gaps(code, day, blocks):
     out = []; b4, b5, b8 = blocks[4], blocks[5], blocks[8]; lack = lambda x: x in (None, B.LACK, [], {})
     due = [r for _, r in published(code, day)]; first = next((i for i, r in enumerate(due) if on_file(code, r)), 0); lost = [r for r in due[first:] if not on_file(code, r)]
     if lost: out.append(f"{'、'.join(lost)} 的定期报告已经公布，但没有取到")
-    if re.search(r"申购-后端(?: --)+ 赎回费", str(blocks[1]["费率"])): out.append("申购费")
+    if re.search(r"申购-后端(?: --)+ 赎回费", str(blocks[1]["费率"])) and not blocks[1].get("另一来源的申购费"): out.append("申购费")
     if lack(blocks[2]["现任"]): out.append("现任经理的履历和管过的其他基金")
     for k, w in (("现任经理任期内", "现任经理任期内的收益和风险"), ("和合同基准比", "和合同基准的比较")):
         if lack(blocks[3][k]): out.append(w)
@@ -94,15 +94,6 @@ def gaps(code, day, blocks):
 
 def prepare(code, everything=False):
     blocks = {n: json.loads((B.OUT / f"{code}/{n}_{t}.json").read_text()) for n, t in NAMES.items()}; day = blocks[1]["截止日"]; changes = []
-    h = blocks[4]["最近一次完整持仓"]["季度末"]; both = blocks[4]["买入前二十"][h]
-    if both and not blocks[4]["卖出前二十"][h] and not on_file(code, f"{h[:4]}H1"):      # the split below is checked against the report's own words
-        blocks[4]["买入前二十"][h] = blocks[4]["卖出前二十"][h] = B.LACK; changes.append(f"{h} 买卖名单混在一起，又没有报告原文可以核对，所以不给")
-    elif both and not blocks[4]["卖出前二十"][h]:
-        a = [x["金额_元"] for x in both]; up = [i for i in range(1, len(a)) if a[i] > a[i - 1]]; assert len(up) == 1, up
-        t = report(code, f"{h[:4]}H1"); mark = "累计卖出金额超出期初基金资产净值2%或前20名"; i, j = t.rfind("累计买入金额超出期初基金资产净值2%或前20名"), t.rfind(mark); assert 0 < i < j
-        cut = up[0]; money = lambda x: f"{x['金额_元'] / 100:.0f}"; has = lambda part, x: x["代码"] in part
-        assert all(has(t[i:j], x) for x in both[:cut]) and all(has(t[j:j + 6000], x) for x in both[cut:]), "trade list does not match the report"
-        blocks[4]["买入前二十"][h], blocks[4]["卖出前二十"][h] = both[:cut], both[cut:]; changes.append(f"{h} 买卖名单分开：买入 {cut} 只，卖出 {len(both) - cut} 只（原资料全放在买入里），已和报告原文核对")
     for f in blocks[5]["公司"]:
         if isinstance(f["股价_后复权"], dict): p = B.price(f["代码"]); f["股价_后复权"]["最后交易日"] = p.index[p.index <= day][-1]
     changes.append(f"股价涨跌本来就算到 {day}，只把标注的最后交易日改对"); blocks[1]["费率取得日期"] = TAKEN; blocks[1]["新浪现在的基准取得日期"] = TAKEN; blocks[2]["现任经理名单取得日期"] = TAKEN; changes.append("费率、新浪现在的基准、现任经理名单注明取得日期")

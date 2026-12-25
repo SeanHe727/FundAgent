@@ -72,14 +72,26 @@ def biographies(text, names):
     return out
 
 
-def fees(page):
-    """Lines on what the fund costs, read from the text of its fee page. A page that cannot be read says so; nothing is guessed."""
+def purchase(other):
+    """The purchase fee from a second page: {档位: [[amount, rate], ...], 来源, 取得日期}. None when an amount or a rate has another form."""
+    out = []
+    for amount, rate in fields(other).get("档位") or []:
+        a = re.fullmatch(r"(\d+)万元以下|(\d+)万元\(包含\)-(\d+)万元|(\d+)万元以上\(包含\)", amount); r = re.fullmatch(r"([\d.]+%)|(\d+元)/笔", rate)
+        if not a or not r: return None
+        out.append(f"  - {f'不满 {a[1]} 万元' if a[1] else f'{a[2]} 万元到不满 {a[3]} 万元' if a[2] else f'{a[4]} 万元以上'}：{r[1] or r[2] + '一笔'}")
+    return [f"- 申购费（标准价，按一次买入的金额，销售平台可能打折；取自{other['来源']}，{other['取得日期']} 取得）〔基金档案〕：", *out] if out else None
+
+
+def fees(page, other=None):
+    """Lines on what the fund costs, read from the text of its fee page; the purchase fee from another page (see purchase) when this one leaves it
+    out. A page that cannot be read says so; nothing is guessed."""
     t = html.unescape(page or ""); out = []; m = re.search(r"销售服务费 ([\d.]+)% ([\d.]+)% (?:([\d.]+)%|--)", t); year = [x for x in m.groups() if x] if m else []
     out.append(f"- 每年：管理费 {m[1]}%，托管费 {m[2]}%，销售服务费{f' {m[3]}%' if m[3] else '没有'}；合计 {rounded(sum(map(Decimal, year)), 2)}%〔基金档案〕" if m else "- 每年的费率：页面读不出来，不知道〔基金档案〕")
     m = re.search(r"申购费 申购-前端 申购-后端 (.*?) 赎回费 (.*)", t); buy = m[1].split() if m else []; steps = [x.rstrip("万") for x in buy if re.fullmatch(r"\d+万?", x)]; rates = [x for x in buy if re.fullmatch(r"[\d.]+%|\d+元", x)]
     if steps and len(steps) == len(rates):
         out.append("- 申购费（页面标准价，按一次买入的金额，销售平台可能打折）〔基金档案〕："); last = len(steps) - 1
         out += [f"  - {'不论金额' if not last else f'不满 {steps[1]} 万元' if not i else f'{steps[i]} 万元以上' if i == last else f'{steps[i]} 万元到不满 {steps[i + 1]} 万元'}：{x}{'一笔' if x.endswith('元') else ''}" for i, x in enumerate(rates)]
+    elif more := purchase(other): out += more
     else: out.append("- 申购费：页面没有写，不知道〔基金档案〕" if m and not steps and not rates else "- 申购费：页面读不出来，不知道〔基金档案〕")
     sell = re.findall(r"(\d+)<=X(?:<(\d+))?(天|个月|月|年) ([\d.]+)%", m[2]) if m else []
     if sell and len(sell) == m[2].count("%"):
@@ -143,7 +155,7 @@ class Sheet:
 
     # ---- the part that goes in front of every chapter
     def head(self):
-        a, w = self.a, []; w += [f"# {a['名称']}：处理后的资料\n", "## 每章都带的开头\n", f"- 基金：{a['名称']}（{a['代码']}），{a['新浪二级分类']}，{a['管理人']}，{a['成立日期']} 成立。分析日期 {self.now}〔基金档案〕", f"- 投资目标（原文）：{a['投资目标']}〔基金档案〕", f"- 投资范围（原文）：{a['投资范围']}〔基金档案〕"]
+        a, w = self.a, []; w += [f"# {a['名称']}：处理后的资料\n", "## 每章都带的开头\n", f"- 基金：{a['名称']}（{a['代码']}），{a['新浪二级分类']}，{a['管理人']}，{a['成立日期']} 成立。分析日期 {self.now}〔基金档案〕", f"- 投资目标（原文）：{a['投资目标']}〔基金档案〕", f"- 投资范围（原文）：{a['投资范围']}〔基金档案〕" + (f"（{a['投资范围取自']}，不是分析日期当时的）" if a.get("投资范围取自") else "")]
         together = fields(self.m.get("现任经理和别人共同管理的时间"))
         for n, v in self.serving.items():
             c = [x for x in rows_of(fields(together.get(n)).get("共同管理")) if isinstance(x, dict)]
@@ -151,7 +163,7 @@ class Sheet:
         if not self.serving: w.append("- 现任经理：资料没有〔基金经理〕")
         w.append(f"- 之前的经理：{'；'.join(f'{n} {s} 到 {e}' for s, e, n in self.left) or '资料没有'}。" + (f"{self.terms[0][0]} 以前是谁，资料没有写" if self.terms and self.terms[0][0] > iso(a["成立日期"]) else "") + "〔基金经理〕")
         if self.since: w.append(f'- 下面表里的"时期"：{self.since} 以前写"前任"，当天写"交接当天"，以后写"现任"。前任时期的结果不算现任经理的' + ("。现任不止一位，从最早上任的一位算起" if len(self.start) > 1 else ""))
-        w.append("- 缺的资料：" + "；".join([*self.gaps, "投资目标和投资范围以外的合同条款，例如投资比例和行业限制", f"{min(x['季度末'] for x in self.fulls)} 以前的完整持仓和前十大", *(["选股和择时的拆分"] if self.e.get("选股和择时拆分") == "缺" else [])]))
+        w.append("- 缺的资料：" + "；".join([*self.gaps, "投资目标和投资范围以外的合同条款" + ("" if "比例" in str(a["投资范围"]) else "，例如投资比例和行业限制"), f"{min(x['季度末'] for x in self.fulls)} 以前的完整持仓和前十大", *(["选股和择时的拆分"] if self.e.get("选股和择时拆分") == "缺" else [])]))
         w += ['- 名次：第一名是收益最高、回撤最小或波动最小。前 10% 写"接近最好"，前三分之一"靠前"，中间三分之一"中间"，后三分之一"靠后"，后 10%"接近最差"', '- "转折"：一组数字从前一个高点或低点反向变化超过两成', '- "偏股基金指数"是中证偏股型基金指数，代表主动基金的平均水平；"最像的基金"是每天涨跌和本基金最接近的一组主动股票基金', "- 百分比取一位小数；费率、员工持有比例和相似程度保留两位。差距和合计先用原数算、再取整，和表里的数相减可能差 0.1", "\n### 全篇都要用到的几个数\n", f"都算到 {self.now}，单位 %〔业绩和风险；同类和大盘背景〕：\n"]
         rows = []
         for label, k, r, risk in self.periods():
@@ -363,8 +375,8 @@ class Sheet:
         lost = [k for k in sorted((k for k in mine if "没有" not in k), key=lambda k: -mine[k])[:3] if k not in [x["行业"] for x in big]]; w.append(f"\n### {'有资料的几个大行业' if lost else '三个最大行业'}现在的情况\n")
         if lost: w.append(f"- {'、'.join(f'{k}（占净值 {show(mine[k])}%）' for k in lost)}也在最大的三个行业里，但资料没有它的涨跌和估值\n")
         if not big: return w + ["- 资料没有"]
-        spans = list(big[0]["区间收益率%"]); v = lambda i, k, n=1: show(fields(i.get("估值")).get(k), n); days = [fields(i.get("估值")).get("日期") for i in big]
-        return w + [f"估值日期 {max(filter(None, days), default='没有')}。{'只看 A 股。' if self.has_hk() else ''}位置是在自己近几年月末里的高低，0 最低、100 最高；收益是行业指数，算到 {self.now}。基金不是一直持有这些行业，见第一章〔同类和大盘背景〕：\n", table(("行业", "占净值 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "用了几个月末", *(f"{k} %" for k in spans)), [(i["行业"], show(i["占净值%"]), v(i, "市盈率"), v(i, "市盈率分位%", 0), v(i, "市净率"), v(i, "市净率分位%", 0), v(i, "月末个数", 0), *(show(i["区间收益率%"][k]) for k in spans)) for i in big])]
+        spans = list(big[0]["区间收益率%"]); v = lambda i, k, n=1: show(fields(i.get("估值")).get(k), n); days = [fields(i.get("估值")).get("日期") for i in big]; first = [d for i in big if (d := fields(i.get("估值")).get("从"))]; since = f" {min(first)} 以来" if first else "近几年"
+        return w + [f"估值日期 {max(filter(None, days), default='没有')}。{'只看 A 股。' if self.has_hk() else ''}位置是在自己{since}各月末（最后一个是估值日期）里的高低，0 最低、100 最高；收益是行业指数，算到 {self.now}。基金不是一直持有这些行业，见第一章〔同类和大盘背景〕：\n", table(("行业", "占净值 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "用了几个月末", *(f"{k} %" for k in spans)), [(i["行业"], show(i["占净值%"]), v(i, "市盈率"), v(i, "市盈率分位%", 0), v(i, "市净率"), v(i, "市净率分位%", 0), v(i, "月末个数", 0), *(show(i["区间收益率%"][k]) for k in spans)) for i in big])]
 
     def has_hk(self): return any(isinstance(v, dict) for v in self.h["港股按全球行业分类占净值"].values())
 
@@ -413,7 +425,7 @@ class Sheet:
 
     # ---- 五 and 六
     def costs(self):
-        paid = fields(self.a.get("由基金管理人承担的费用")); return ["## 五、成本有多高\n", *fees(self.a["费率"]), *([f"- 由基金公司承担的费用（{paid['报告']}原文）：{paid['原文']}〔基金报告〕"] if paid else []), f"- 费率取得日期 {self.a['费率取得日期']}", "- 换手率见开头。买卖股票花掉的费用金额，资料没有", "- 第二章的收益已经扣掉每年的费用，没有扣申购费和赎回费", "- 其他份额和同类基金的费率资料没有，不能比较高低"]
+        paid = fields(self.a.get("由基金管理人承担的费用")); return ["## 五、成本有多高\n", *fees(self.a["费率"], self.a.get("另一来源的申购费")), *([f"- 由基金公司承担的费用（{paid['报告']}原文）：{paid['原文']}〔基金报告〕"] if paid else []), f"- 费率取得日期 {self.a['费率取得日期']}", "- 换手率见开头。买卖股票花掉的费用金额，资料没有", "- 第二章的收益已经扣掉每年的费用，没有扣申购费和赎回费", "- 其他份额和同类基金的费率资料没有，不能比较高低"]
 
     def evidence(self, x):
         """What a red flag rests on, without the general warnings a report adds after it."""
