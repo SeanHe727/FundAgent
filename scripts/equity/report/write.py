@@ -1,13 +1,16 @@
 """Write one report per fund with DeepSeek, chapter by chapter, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--model NAME] [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--notes] [--settle] CODE [...]
 
-Each of the five chapters is written from the opening part of the fund sheet, its own part and the chapters already finished; the summary,
-the conclusion and the rating are written last, from the chapters and the red flags. Then one fresh call, thinking as hard as the model
-can, reads the whole sheet and the whole report and returns only corrections, which the program puts in; corrections that take a warning
+First the model reads the whole sheet once for each of the five chapters and writes notes on it: one after a passage where there is something
+to say, and a few lines for the chapter. The program puts them, marked as notes, into a copy of that part; the sheet itself stays word for
+word. Each chapter is then written from the opening part of the sheet, its own part with the notes and the chapters already finished; the
+summary, the conclusion and the rating are written last, from the chapters and the red flags. Then one fresh call, thinking as hard as the model
+can, reads the whole sheet, without the notes, and the whole report and returns only corrections, which the program puts in; corrections that take a warning
 away or change the rating or a red flag are listed in result.json. Eleven red flags come from the program; the model judges only R6. A step
 asks a second time only after a network error, a cut-off or an unreadable answer, or when a sentence to be corrected is not found. When the
 review fails, the text is kept as written and the report says so.
+With --notes only the notes are written; the same command without it goes on from there.
 Keeps everything in data/equity/runs/RUN/CODE/ and never overwrites a report; a run that stopped halfway goes on from the last finished
 step. No step starts when it could take the run past the budget. The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
@@ -65,6 +68,16 @@ class Correction(BaseModel):
     warning: str = Field(description="这一条如果删掉或减弱了风险提醒、疑问或不足，写明理由；没有就留空")
 
 
+class Note(BaseModel):
+    number: int = Field(description="批注写在哪一小段后面，填那一段前面的编号")
+    text: str = Field(description="批注")
+
+
+class Notes(BaseModel):
+    notes: list[Note] = Field(description="各小段的批注，没有值得说的小段不写")
+    summary: list[str] = Field(description="这一章的小结，三到五条")
+
+
 class Review(BaseModel):
     corrections: list[Correction] = Field(description="修改清单；没有错误就是空的")
     rating: RATINGS = Field(description="检查后的档位")
@@ -95,15 +108,57 @@ def finished(chapters):
     return "\n\n".join(f"【{CHAPTERS[i]}】\n{t}" for i, t in enumerate(chapters))
 
 
-def material(p, i, chapters):
-    """What step i reads: the opening, its own part of the sheet, and the finished chapters. i = 5 is the ending."""
-    done = f"\n\n以下是已经写好的几章。\n\n{finished(chapters)}" if chapters else ""
-    return f"以下是资料。\n\n{p['parts']['开头']}\n\n{p['parts']['一二三四五六'[i]]}{done}"
+def passages(part):
+    """The part cut into passages that give it back unchanged when joined with line breaks: a heading, a list item, a paragraph with the table under it, a further table."""
+    out, last = [], ""
+    for line in part.split("\n"):
+        row = line.startswith("|"); new = line.startswith(("#", "- ")) or last.startswith("#") and line.strip() or line.strip() and not last.strip() and not (row and out and not any(x.startswith("|") for x in out[-1]))
+        if new or not out: out.append([])
+        out[-1].append(line); last = line
+    return ["\n".join(x) for x in out]
 
 
-def task(i):
+said_something = lambda x: bool(x.strip()) and not x.startswith("#")      # headings get no number
+
+
+def numbered(part):
+    n = 0; out = []
+    for x in passages(part):
+        if said_something(x): n += 1; x = f"【{n}】" + ("\n" if x.startswith("|") else "") + x
+        out.append(x)
+    return "\n".join(out)
+
+
+def noted(part, notes):
+    """The part with every note right after its passage and the lines for the chapter at the end. Without them it is the part, word for word."""
+    clean = lambda t: re.sub(r"\s+", " ", t).strip().replace("【", "「").replace("】", "」"); by, n, out = {}, 0, []
+    for x in notes.notes:
+        if clean(x.text): by.setdefault(x.number, []).append(clean(x.text))
+    for x in passages(part):
+        if said_something(x):
+            n += 1; body = x.rstrip("\n"); x = body + "".join(f"\n【批注】{t}【批注完】" for t in by.get(n, [])) + x[len(body):]
+        out.append(x)
+    end = "".join(f"\n- {clean(t)}" for t in notes.summary if clean(t))
+    return "\n".join(out) + (f"\n【本章小结】{end}\n【小结完】" if end else "")
+
+
+def note_material(p, i): return "以下是全部资料。\n\n" + "\n\n".join(numbered(p["parts"][k]) if k == "一二三四五"[i] else p["parts"][k] for k in ("开头", *"一二三四五六"))
+
+
+def note_task(i): return f"资料到这里结束。现在只批注第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”的资料，也就是标了编号的各小段，再写这一章的小结。编号只用来说明批注放在哪里，批注和小结的文字里不提编号。这一次不写报告。"
+
+
+def material(p, i, chapters, notes=None):
+    """What step i reads: the opening, its own part of the sheet with the notes, and the finished chapters. i = 5 is the ending."""
+    part = p["parts"]["一二三四五六"[i]]; done = f"\n\n以下是已经写好的几章。\n\n{finished(chapters)}" if chapters else ""
+    return f"以下是资料。\n\n{p['parts']['开头']}\n\n{noted(part, notes) if notes else part}{done}"
+
+
+def task(i, notes=False, wrong=()):
     if i == 5: return f"资料到这里结束。五章都已经写好，现在写报告的摘要、结论、档位和主要原因，并判断红旗第 6 条。只用上面的几章、红旗和开头里的内容，不加新的事实。结论建议 {LENGTH[5]} 字左右，上限 {LIMIT[5]} 字。其余红旗的结果由程序填写，不用重复。"
     before = "前面几章只供对照，说法要和它们一致，内容不用重复。" if i else ""
+    if notes: before += "资料里用【批注】和【本章小结】框出来的，是动笔前打的草稿，不是资料。写的时候两边一起看：批注帮你想清楚意思，事实、数字和出处都回到资料里取；批注和资料不一致时，按资料写。正文里不提批注。"
+    if wrong: before += f"批注里有几个数字，程序在资料里没有找到，要用之前先回到资料里核对：{'、'.join(wrong)}。"
     return f"资料到这里结束。现在只写第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”，建议 {LENGTH[i]} 字左右，上限 {LIMIT[i]} 字，不写标题。{before}其他各章、红旗、摘要和结论另外写，这里不写。"
 
 
@@ -185,13 +240,13 @@ def render(r, p, note=None):
 plain = lambda s: re.sub(r"\s*〔[^〕]*〕", "", s)
 
 
-async def write(p, transport=None, key=None):
+async def write(p, transport=None, key=None, only_notes=False):
     code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
     out.mkdir(parents=True, exist_ok=True); old = lambda name, empty: json.loads((out / name).read_text()) if (out / name).exists() else empty
     save = lambda name, x: (out / name).write_text(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, indent=1))
-    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "check.md").encode()).hexdigest(), effort={k: v[0] for k, v in EFFORT.items()})
+    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: v[0] for k, v in EFFORT.items()})
     assert old("started.json", before) == before, f"{code}: a run started with another model, effort, input or skill cannot go on"
-    save("started.json", before); save("input.txt", p["text"]); save("parts.json", p["parts"]); save("skill.txt", skill_text("SKILL.md", *REFERENCES, "check.md")); save("flags_by_code.json", p["flags"])
+    save("started.json", before); save("input.txt", p["text"]); save("parts.json", p["parts"]); save("skill.txt", skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md")); save("flags_by_code.json", p["flags"])
     calls, steps, errors, now, tries = old("calls.json", []), old("steps.json", {}), [], "", 0
 
     async def count(request):
@@ -233,8 +288,11 @@ async def write(p, transport=None, key=None):
             return answer
 
         chapters, noticed, ending, review, left = [], {}, None, None, []
-        for i in range(len(CHAPTERS)):
-            draft = await ask(f"{i + 1}_write", str, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters)}\n\n{task(i)}")
+        notes = [await ask(f"{i + 1}_note", Notes, ("SKILL.md", REFERENCES[i], "annotate.md"), f"{note_material(p, i)}\n\n{note_task(i)}") for i in range(len(CHAPTERS))]
+        whole = "\n".join(p["parts"].values()); wrong = [list(dict.fromkeys(n for n, _ in not_in_sheet("\n".join([*(x.text for x in y.notes), *y.summary]), whole))) if y else [] for y in notes]
+        save("noted.md", "\n\n".join(noted(p["parts"][k], y) if y else p["parts"][k] for k, y in zip("一二三四五", notes)))
+        for i in range(0 if only_notes else len(CHAPTERS)):
+            draft = await ask(f"{i + 1}_write", str, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters, notes[i])}\n\n{task(i, bool(notes[i]), wrong[i])}")
             if not draft or not draft.strip(): break
             chapters.append(draft.strip())
         if len(chapters) == len(CHAPTERS): ending = await ask("6_write", Ending, ("SKILL.md", REFERENCES[5]), f"{material(p, 5, chapters)}\n\n{task(5)}")
@@ -247,7 +305,7 @@ async def write(p, transport=None, key=None):
     long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
     spent_on = lambda c: {k: c["body"].get("usage", {}).get(k) for k in ("prompt_tokens", "prompt_cache_hit_tokens", "completion_tokens")}
-    meta = dict(status="ok" if report else "failed", checked=bool(review), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, report=report, first_report=first)
+    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
         note = "；".join(([] if review else ["这份报告没有经过第二遍检查"]) + ([f"第二遍检查提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None
@@ -266,9 +324,9 @@ async def main(ready, budget, **kw):
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--notes", action="store_true"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
-    asyncio.run(main(ready, a.budget))
+    asyncio.run(main(ready, a.budget, only_notes=a.notes))
