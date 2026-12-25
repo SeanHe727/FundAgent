@@ -66,6 +66,17 @@ def as_text(r):
     return "\n\n".join([*(f"【{t}】\n{body(k)}" for t, k in TEXTS.items()), "【红旗检查】\n" + "\n".join(f"{f.id} {f.status}；依据：{f.evidence}；出处：{f.source}" for f in r.red_flags), f"【档位】\n{r.rating}"])
 
 
+def reminders(r, text):
+    """What a program can see in a report without understanding it, given the input it was written from: codes of red flags in the prose, the wrong word for he or she, and peers without how alike they are."""
+    parts = {t: "\n".join(v) if isinstance(v := getattr(r, k), list) else v for t, k in TEXTS.items()}; out = []; where = lambda rx: [t for t, s in parts.items() if re.search(rx, s)]
+    if x := where(r"(?<![A-Za-z0-9])R(?:[1-9]|1[0-2])(?![A-Za-z0-9])"): out.append(f"正文里有红旗编号：{'、'.join(x)}")
+    title = set(re.findall(r'"称呼":"(先生|女士)"', text))
+    if len(title) == 1 and (x := where(r"(?<!其)他(?!们)" if title == {"女士"} else "她")): out.append(f"现任经理是{title.pop()}，这些部分用了另一个称呼，看看指的是谁：{'、'.join(x)}")
+    near = text.partition('"和最像的基金比":')[2].partition('"和全部主动股票基金比":')[0]; alike = re.findall(r'"([^"]+)":\{(?:"时间段":"[^"]*",)?"相似度":"([\d.]+) 到 ([\d.]+)"', near); prose = "".join(parts.values())
+    if alike and not any(re.search(rf"(?<![\d.]){re.escape(v)}(?!\d)", prose) for _, *ends in alike for v in ends): out.append("没有写最像的基金和它有多像，资料里是：" + "；".join(f"{n} {a} 到 {b}" for n, a, b in alike))
+    return out
+
+
 def correct(r, check):
     """(the report with the corrections put in, those that could not be). A sentence is replaced only when it stands exactly once in its part."""
     new, left = r.model_copy(deep=True), []
@@ -122,17 +133,17 @@ async def write(p, transport=None, key=None):
 
         first = await ask(agent(Report, skill, 0), p["text"]); report, check, left = first, None, []
         if first:
-            now = "check"; save("report_first.md", render(first, p)); checker = agent(Check, rules, 1)
+            now = "check"; save("report_first.md", render(first, p)); checker = agent(Check, rules, 1); noticed = reminders(first, p["text"])
 
             @checker.output_validator
             def found(c: Check) -> Check:
                 last["check"] = c; lost = correct(first, c)[1]
                 if lost and sent["check"] < CALLS: raise ModelRetry("下面这些原句在报告的那一部分里没有找到，或者不止出现一次。请从报告里逐字抄下完整的一句，再重新输出完整的 JSON，其余各条保持不变：\n" + "\n".join(f"- {x.part}：{x.original}" for x in lost))
                 return c
-            check = await ask(checker, f"{p['text']}\n\n以下是需要核对的报告。\n\n{as_text(first)}\n") or last.get("check")
+            check = await ask(checker, f"{p['text']}\n\n以下是需要核对的报告。\n\n{as_text(first)}\n" + ("\n程序先查到的几处：\n" + "\n".join(f"- {x}" for x in noticed) + "\n" if noticed else "")) or last.get("check")
             if check: report, left = correct(first, check)
     dump = lambda x: x and x.model_dump()
-    meta = dict(status="ok" if report else "failed", checked=check is not None, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), check_sha256=hashlib.sha256(rules.encode()).hexdigest(), model_settings=SETTINGS, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent, errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first and first.rating, corrections=len(check.corrections) if check else None, not_applied=[dump(x) for x in left], report=dump(report), first_report=dump(first), check=dump(check))
+    meta = dict(status="ok" if report else "failed", checked=check is not None, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), check_sha256=hashlib.sha256(rules.encode()).hexdigest(), model_settings=SETTINGS, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent, errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first and first.rating, corrections=len(check.corrections) if check else None, not_applied=[dump(x) for x in left], reminders=[reminders(x, p["text"]) if x else None for x in (first, report)], report=dump(report), first_report=dump(first), check=dump(check))
     save("result.json", meta)
     if report:
         note = "这份报告没有经过第二遍核对。" if not check else f"第二遍核对提出的修改里，有 {len(left)} 处没能放进报告，见 result.json。" if left else None

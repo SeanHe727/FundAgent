@@ -117,3 +117,16 @@ def test_a_failed_check_keeps_the_first_version_and_says_so(tmp_path, monkeypatc
 def test_a_sentence_that_stands_twice_is_left_alone():
     r = W.Report(**answer(chapter1="同一句。同一句。")); new, left = W.correct(r, W.Check(corrections=[fix("同一句。", "改", "一、它持有什么")], red_flags=[], rating="观察", rating_reason=""))
     assert new.chapter1 == r.chapter1 and len(left) == 1 and r.rating == "值得考虑"
+
+
+ALIKE = '"称呼":"女士","同类比较":{"和最像的基金比":{"近1年":{"时间段":"x","相似度":"0.94 到 0.97","共几只":31},"近3年":"没有做"},"和全部主动股票基金比":{"近1年":{"共几只":3000}}}'
+
+
+def test_program_notices_codes_wrong_title_and_peers_without_likeness():
+    r = W.Report(**answer(chapter3="R4 说规模太小，其他基金和他们没有。", chapter4="他管理两年。", conclusion="R12A 不算。")); x = W.reminders(r, ALIKE); assert len(x) == 3 and x[0].endswith("：三、承担了什么风险") and x[1].endswith("：四、谁在管理") and "近1年 0.94 到 0.97" in x[2]
+    assert W.reminders(W.Report(**answer(chapter2="相似度在 0.94 以上。", chapter4="她管理两年，其他基金没有。")), ALIKE) == [] and W.reminders(W.Report(**answer(chapter4="他管理两年。")), '"称呼":"女士","称呼":"先生"') == []
+
+
+def test_what_the_program_noticed_reaches_only_the_second_pass(tmp_path, monkeypatch):
+    meta, sent, _, _ = go(tmp_path, monkeypatch, chapter4="R4 说规模太小。", checks=[dict(corrections=[fix("R4 说规模太小。", "规模太小。", "四、谁在管理")])]); first, second = (json.dumps(s["messages"], ensure_ascii=False) for s in sent)
+    assert "程序先查到的几处：" in second and "程序先查到的几处：" not in first and len(meta["reminders"][0]) == 1 and meta["reminders"][1] == []
