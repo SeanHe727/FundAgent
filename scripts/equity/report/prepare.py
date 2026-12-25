@@ -1,4 +1,4 @@
-"""Build what the analyst reads for one fund: analysis date, red flags already checked by code, and eight of the nine blocks in full (not the manager's own words). Offline; the packets are never changed.
+"""Build what the analyst reads for one fund: eight of the nine blocks (not the manager's own words) and the red flags already checked by code, turned into a sheet of seven parts (investment_agent/fund_sheet.py). Offline; the packets are never changed.
 
 Differences from the saved packets, listed in `changes`: the 2026 half-year trade list is separated into bought and sold (the packet has both under "bought"); the last trading day of share prices is given as the day really used; snapshots carry the day they were taken; gaps between returns, time in office and the days a comparison covers are written out next to the numbers they come from."""
 import json, re, sys
@@ -6,6 +6,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
 import build10 as B
 from investment_agent.fund_facts import audit_opinion, denies_large_holder, distinct, in_office, readable, section
+from investment_agent.fund_sheet import fund_sheet
 from investment_agent.spelled_out import large_holders, paid_by_manager, spell_out
 
 TEN = ROOT / "data/equity/ten"; TAKEN = "2026-12-22 至 23"
@@ -122,8 +123,8 @@ def prepare(code, everything=False):
     # The first version of the skill reads neither the manager's own words nor the regression, so the analyst does not get them.
     if not everything: del blocks[6]; blocks[9].pop("日收益回归", None); changes.append("不给经理原话和日收益回归")
     lack = gaps(code, day, blocks)
-    text = f"分析日期：{day}\n基金：{blocks[1]['名称']}（{code}）\n\n程序已经查过的红旗：\n{dumps(readable(red))}\n\n这只基金缺少的资料：\n" + "\n".join(f"- {readable(x)}" for x in lack) + f"\n\n以下是 {len(blocks)} 块资料。\n" + "\n".join(f"\n【{n} {NAMES[n]}】\n{dumps(readable(b))}" for n, b in blocks.items())
-    return dict(code=code, name=blocks[1]["名称"], day=day, blocks=blocks, flags=red, gaps=lack, changes=changes, text=text)
+    parts, _ = fund_sheet({n: readable(b) for n, b in blocks.items()}, readable(red), [readable(x) for x in lack])
+    return dict(code=code, name=blocks[1]["名称"], day=day, blocks=blocks, flags=red, gaps=lack, changes=changes, parts=parts, text="\n\n".join(parts.values()))
 
 
 if __name__ == "__main__":
