@@ -47,7 +47,7 @@ def flags(code, day, blocks):
     # R4
     said = {r: section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明") for r in recent}; bad = {r: s for r, s in said.items() if s and re.search(r"(出现|存在|发生)[^。]{0,40}(低于5000万元|低于5,000万元|低于五千万元|不满200人|不满二百人)", re.sub(r"(未|没有|不)(出现|存在|发生)[^；。]*", "", s))}
     size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元" + (f"；{n['报告期']} 持有人 {n['户数']:,.0f} 户" if isinstance(n, dict) and n["户数"] else "")
-    put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f"{'、'.join(r)} 报告原文" + (f'（文字取自 {r[0]}，其余相同或只是截止日期更早）' if len(r) > 1 else '') + f'：{x}' for r, x in distinct(bad))}；" if bad else "已有的最近一年报告里，预警说明都没有这种情形；") + tail, "基金报告；7 规模和持有人")
+    put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f"{'、'.join(r)} 报告原文" + (f'（文字取自 {r[0]}，其余相同或只是截止日期更早）' if len(r) > 1 else '') + f'：{x}' for r, x in distinct(bad))}；" if bad else f"{'、'.join(said)} 的预警说明，都没有说基金出现过持有人不满 200 人或净资产低于 5,000 万元的情形；") + tail, "基金报告；7 规模和持有人")
     # R5 and R9: people still serving, from the latest report
     bio = b[2]["最近一份报告里的简介"]; bio = bio["原文"] if isinstance(bio, dict) else ""; people = list(b[2]["现任"]) if isinstance(b[2]["现任"], dict) else []; serving = in_office(bio, people); starts = [d for _, d, _ in serving]; known = bool(serving)
     put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people) or '姓名没有取到'}，任职日期 {'、'.join(starts) or '没有取到'}", "2 基金经理")
@@ -56,11 +56,11 @@ def flags(code, day, blocks):
         y, k = int(s[:4]), (int(s[5:7]) - 1) // 3; a = total[total.index < f"{y}-{3 * k + 1:02d}-01"]; z = total[total.index <= f"{y}-{3 * k + 3:02d}-31"]; season[s] = (z.iloc[-1] / a.iloc[-1] - 1) * 100
     years = [int(y) if y == int(y) else y for _, _, y in serving if y is not None]
     hit = [s for s in starts if season[s] < -15]; fresh = [y for y in years if y < 2]
-    put("R9", "没查到" if not known or len(years) != len(serving) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，当季基金收益 {season[s]:.2f}%" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
+    put("R9", "没查到" if not known or len(years) != len(serving) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，接任的这一季（{s[:4]} 年第 {(int(s[5:7]) - 1) // 3 + 1} 季度）基金收益 {season[s]:.2f}%，跌 15% 以上才算大跌" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
     # R7
     notes = [n for n in notices(code) if n[0] <= day]; x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
     # R8
-    old = f"{int(q[:4]) - 1}{q[4:]}"; r = size.get(old) and size[q] / size[old]; put("R8", "没查到" if not r else "有" if r >= 2 else "没有", (f"{old} {size[old] / 1e4:,.0f} 万元，" if r else f"没有 {old} 的规模，") + f"{q} {size[q] / 1e4:,.0f} 万元", "7 规模和持有人")
+    old = f"{int(q[:4]) - 1}{q[4:]}"; r = size.get(old) and size[q] / size[old]; put("R8", "没查到" if not r else "有" if r >= 2 else "没有", (f"全基金净资产 {old} 是 {size[old] / 1e4:,.0f} 万元，" if r else f"没有 {old} 的规模，") + f"{q} 是 {size[q] / 1e4:,.0f} 万元" + (f"，是一年前的 {r:.2f} 倍" if r else ""), "7 规模和持有人")
     # R10
     said = {r: section(report(code, r), "单一投资者持有基金份额比例达到或超过20%的情况") if on_file(code, r) else None for r in (last["half"], last["season"]) if r}
     put("R10", "没查到" if not said or any(s is None for s in said.values()) else "没有" if all(map(denies_large_holder, said.values())) else "有", "；".join(f"{r}：{(s and (s if denies_large_holder(s) else holders(code, r, s)) or ('没找到这一节' if on_file(code, r) else '报告没有取到'))}" for r, s in said.items()), "基金报告")
@@ -92,6 +92,17 @@ def gaps(code, day, blocks):
     return out
 
 
+def levels(b, fund, paid):
+    """The value at the high, at the low and on the last day beside every fall in block 3, so that the sheet can name both sides of the comparison. fund: unit
+    NAV and total return; the unit NAV is what people know, but a payout since the high makes it wrong for this."""
+    unit, total = fund; falls = [("基金", x) for x in b["风险"].values()] + [(k, x) for k, v in b["指数风险"].items() for x in v.values()] + [(k, x) for t in (b["现任经理任期内"] if isinstance(b["现任经理任期内"], list) else []) for k, x in t["风险"].items()]
+    for k, x in falls:
+        if not isinstance(x, dict) or "恢复日" not in x: continue
+        high, low = x["回撤前高点"], x["回撤最低日"]; plain = k == "基金" and not len(paid[paid.index > high]); s = B.IX[k][B.IX[k].index <= total.index[-1]] if k != "基金" else unit if plain else total
+        assert abs((s[low] / s[high] - 1) * 100 - x["最大回撤%"]) < .02, f"{k}: the fall from {high} to {low} does not come out the same"
+        x["数值"] = {"高点": round(float(s[high]), 4), "低点": round(float(s[low]), 4), "最后": round(float(s.iloc[-1]), 4), "叫法": "点" if k != "基金" else "单位净值" if plain else "按分红再投资算的净值"}
+
+
 def prepare(code, everything=False):
     blocks = {n: json.loads((B.OUT / f"{code}/{n}_{t}.json").read_text()) for n, t in NAMES.items()}; day = blocks[1]["截止日"]; changes = []
     for f in blocks[5]["公司"]:
@@ -100,6 +111,7 @@ def prepare(code, everything=False):
     bio = blocks[2]["最近一份报告里的简介"]; now = blocks[2]["现任"]; spell_out(blocks, in_office(bio["原文"], list(now)) if isinstance(bio, dict) and isinstance(now, dict) else [], day); changes.append("写出基金和指数、合同基准的差距，经理任职多久，同类比较各是哪段时间")
     r = max((r for _, r in published(code, day) if on_file(code, r)), key=lambda r: r[:4] + {"H1": "Q2", "FY": "Q4"}.get(r[4:], r[4:]), default=None); x = r and paid_by_manager(section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明"))
     if x: blocks[1]["由基金管理人承担的费用"] = {"报告": r, "原文": x}
+    unit, _, paid, total = B.nav(code); levels(blocks[3], (unit, total), paid); changes.append("最大回撤旁边写出高点、低点和最后一天的数值")
     late = []      # nothing published after the analysis date, block by block
     def walk(x, path):
         if isinstance(x, dict):
