@@ -40,7 +40,7 @@ def made(): return fund_sheet(*fund())
 
 def test_seven_parts_in_order_and_none_is_empty(made):
     parts, worked = made; assert tuple(parts) == PARTS and all(len(x) > 80 for x in parts.values()) and worked and "None" not in "".join(parts.values()) and "没有%" not in "".join(parts.values())
-    assert all(parts[k].startswith(f"## {k}、") for k in PARTS[1:]) and "分析日期 2030-12-20" in parts["开头"] and "现任经理：张一女士" in parts["开头"] and "相似程度 0.7 到 0.8" in parts["二"] and "申购费以外的一项" in parts["开头"]
+    assert all(parts[k].startswith(f"## {k}、") for k in PARTS[1:]) and "分析日期 2030-12-20" in parts["开头"] and "现任经理：张一女士" in parts["开头"] and "相似程度 0.70 到 0.80" in parts["二"] and "申购费以外的一项" in parts["开头"]
 
 
 def test_only_the_agreed_sources_without_numbers(made):
@@ -106,13 +106,14 @@ def test_parts_are_frozen_and_older_versions_have_none(tmp_path, monkeypatch, ma
 def test_each_chapter_opens_with_whole_sentences(made):
     p = made[0]; first = lambda k: p[k].split("### ")[1]
     assert "从 18.0% 变为 18.5%。两季都在前十大的有 3 家，股数减少 1 家、没变 1 家、不确定 1 家；另有 1 家新进前十大" in first("一") and "市盈率位置低于 50 的 0 家、50 以上的 1 家" in first("一")
-    assert "本基金低 2.5 个百分点；另外 30 只最像的基金中位数 1.3%，本基金在里面的名次是 3/31 接近最好。这组基金和本基金的相似程度是 0.7 到 0.8" in first("二")
+    assert "近1年（王三、张一、李二管理）：本基金收益 10.1%，偏股基金指数 12.5%，本基金低 2.5 个百分点；另外 30 只最像的基金中位数 1.3%，本基金在里面的名次是 3/31 接近最好。这组基金和本基金的相似程度是 0.70 到 0.80" in first("二") and "没有和最像的基金比" in first("二") and "参考价值低" not in first("二")
     assert "张一任期（2030-01-31 起）：本基金最大回撤 -10.6%，偏股基金指数 -8.0%" in first("三") and "先看这几条" not in p["五"] and "连本基金" not in p["二"]
 
 
 def test_the_holding_result_stands_beside_the_index():
     b, f, g = fund(); one = b[3]["持有满一定时间的结果"]["持有一年"]; one["基金"]["亏钱的买入日占比%"] = 60.04; one[AVG] = {**one["基金"], "亏钱的买入日占比%": 48.55}
-    assert "本基金有 60.0% 的买入日亏钱，同样的买入日换成偏股基金指数是 48.6%，本基金高 11.5 个百分点" in fund_sheet(b, f, g)[0]["三"]
+    assert "管理）：本基金有 60.0% 的买入日亏钱，同样的买入日换成偏股基金指数是 48.6%，本基金高 11.5 个百分点" in fund_sheet(b, f, g)[0]["三"]
+    one["基金"]["亏钱时的平均收益%"] = -13.73; assert "亏钱（亏钱时平均收益 -13.7%），同样" in fund_sheet(b, f, g)[0]["三"]
 
 
 def test_a_large_holder_is_named_in_the_fourth_chapter_too():
@@ -125,3 +126,21 @@ def test_a_short_price_record_is_marked_beside_the_number():
 
 
 def test_the_last_quarter_stands_in_the_opening(made): assert "最近一季（2030-09-30）只公布了前十大，合计 18.5%" in made[0]["开头"]
+
+
+def test_an_index_that_began_later_is_not_compared_over_the_term():
+    b, f, g = fund(); b[3]["现任经理任期内"][0]["收益率%"][AVG] = None; p, _ = fund_sheet(b, f, g)
+    assert p["二"].count("偏股基金指数没有这么早的数据") == 1 and "本基金最大回撤 -10.6%，偏股基金指数没有这么早的数据" in p["三"] and "|张一任期（2030-01-31 起）|10.1|没有|没有做|-10.6|没有|没有做|" in p["开头"]
+
+
+def test_without_peers_the_index_is_still_compared_and_few_peers_are_said_to_be_few():
+    b, f, g = fund(); b[8]["同类比较"] = LACK; assert "偏股基金指数 12.5%，本基金低 2.5 个百分点；没有和最像的基金比" in fund_sheet(b, f, g)[0]["二"]
+    b, f, g = fund(); b[8]["同类比较"]["和最像的基金比"]["近1年"]["共几只"] = 6; assert "而且只有 5 只，参考价值低" in fund_sheet(b, f, g)[0]["二"]
+
+
+def test_companies_without_a_valuation_are_counted(made): assert "50 以上的 1 家、没有数据的 3 家" in made[0]["一"] and "港股，没有" not in "".join(made[0].values())
+
+
+def test_what_a_company_does_is_given_when_the_data_have_it(made):
+    b, f, g = fund(); b[5]["公司"][0]["主营业务"] = {"原文": "做零件。", "取得日期": "2030-12-20"}; one = fund_sheet(b, f, g)[0]["一"]
+    assert "2030-12-20 取得，不是分析日期当时的）〔持有的公司〕：甲：做零件。没有取到的：乙（港股）、乙、丙" in one and "主营业务" not in made[0]["一"]
