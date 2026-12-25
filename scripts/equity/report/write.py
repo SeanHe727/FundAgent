@@ -140,9 +140,10 @@ def note_task(i): return f"资料到这里结束。现在只批注第{'一二三
 
 
 def material(p, i, chapters, notes=None):
-    """What step i reads: the opening, its own part of the sheet with the notes, and the finished chapters. i = 5 is the ending."""
-    part = p["parts"]["一二三四五六"[i]]; done = f"\n\n以下是已经写好的几章。\n\n{finished(chapters)}" if chapters else ""
-    return f"以下是资料。\n\n{p['parts']['开头']}\n\n{noted(part, notes) if notes else part}{done}"
+    """What step i reads: the opening, its own part of the sheet with the notes, and the finished chapters. The fourth chapter also gets the red flags, which are about
+    whether the fund can go on. i = 5 is the ending."""
+    part = p["parts"]["一二三四五六"[i]]; more = f"\n\n{p['parts']['六']}" if i == 3 else ""; done = f"\n\n以下是已经写好的几章。\n\n{finished(chapters)}" if chapters else ""
+    return f"以下是资料。\n\n{p['parts']['开头']}\n\n{noted(part, notes) if notes else part}{more}{done}"
 
 
 def task(i, notes=False, wrong=()):
@@ -167,7 +168,7 @@ def reminders(text, p, i):
     if len(title) == 1 and re.search(r"(?<!其)他(?!们)" if title == {"女士"} else "她", text): out.append(f"现任经理是{title.pop()}，这里用了另一个称呼，看看指的是谁")
     alike = re.findall(r"相似程度 ([\d.]+) 到 ([\d.]+)", p["parts"]["二"]) if i == 1 else []
     if alike and not any(re.search(rf"(?<![\d.]){re.escape(v)}(?!\d)", text) for ends in alike for v in ends): out.append("没有写最像的基金和它有多像，资料里是：" + "；".join(f"{a} 到 {b}" for a, b in alike))
-    seen = p["parts"].values() if i == 5 else (opening, p["parts"]["一二三四五"[i]], *(p["parts"][x] for x in "一二三四五"[:i]))
+    seen = p["parts"].values() if i == 5 else (opening, p["parts"]["一二三四五"[i]], *(p["parts"][x] for x in "一二三四五"[:i]), *([p["parts"]["六"]] if i == 3 else []))
     return out + [f"资料里没有找到 {n}，或者正负号不对：{s}" for n, s in not_in_sheet(text, "\n".join(seen))]
 
 

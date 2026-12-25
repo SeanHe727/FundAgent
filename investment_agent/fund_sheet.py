@@ -314,7 +314,7 @@ class Sheet:
         w.append(table(("年份", "谁在管理", "本基金", gap, *names, "年中行业", "年末行业"), [(y + (f" 到 {self.now[5:]}" if y == self.now[:4] else ""), by(y), show(r["基金"]), self.minus(r["基金"], r[avg]), *(show(r[k]) for k in self.indices), lead.get(f"{y}-06-30", "没有"), lead.get(f"{y}-12-31", "还没到" if y == self.now[:4] else "没有")) for y, r in sorted(yearly.items()) if number(r["基金"])]))
         w.append(table(("时间段", "谁在管理", "本基金", gap, *names), [(f"{k}（{self.ago(k)} 到 {self.now}）", self.who(self.ago(k), self.now), show(r["基金"]), self.minus(r["基金"], r[avg]), *(show(r[j]) for j in self.indices)) for k, r in self.y["区间收益率"].items()]))
         if len(years) > 1: b = max(years, key=lambda y: yearly[y]["基金"]); l = [y for y in years if y != b]; w.append(f"- {years[0]} 年到 {self.now} 累计：本基金收益 {self.chain(years, '基金')}%，同一时期偏股基金指数收益 {self.chain(years, avg)}%。在 {years[0]} 年到 {self.now} 这 {self.count(years, '年数')} 个年份里，本基金收益最高的是 {b} 年（经理是{by(b)}；本基金 {show(yearly[b]['基金'])}%，偏股基金指数 {show(yearly[b][avg])}%）；本基金和偏股基金指数都去掉 {b} 年，本基金累计收益 {self.chain(l, '基金')}%，偏股基金指数累计收益 {self.chain(l, avg)}%" + (f"。没有算进来的年份：{'、'.join(f'{y} 年本基金 {show(yearly[y]['基金'])}%' for y in early)}，偏股基金指数没有{'这一年' if len(early) == 1 else '这几年'}的数据" if (early := [y for y in sorted(yearly) if number(yearly[y]["基金"]) and not number(yearly[y][avg])]) else "") + "〔程序计算〕")
-        w += self.seasons(); div = rows_of(self.a["分红"]); w.append("- 收益都按分红再投资计算；指数是价格指数，不含分红。资料里的分红：" + ("；".join(f"{x['日期']} 每份 {x['每份']} 元" for x in div) or "没有") + "〔业绩和风险；基金档案〕"); return w + self.benchmark() + self.alike()
+        w += self.ups_and_downs() + self.seasons(); div = rows_of(self.a["分红"]); w.append("- 收益都按分红再投资计算；指数是价格指数，不含分红。资料里的分红：" + ("；".join(f"{x['日期']} 每份 {x['每份']} 元" for x in div) or "没有") + "〔业绩和风险；基金档案〕"); return w + self.benchmark() + self.alike()
 
     def season(self, b):
         """One quarter's return with dividends reinvested on the day they were paid, from the daily values; without those, from the size and number of units: (return %, how)."""
@@ -361,7 +361,7 @@ class Sheet:
         cases = [(k, j, d) for k, v in self.y["持有满一定时间的结果"].items() if isinstance(v, dict) for j, d in v.items() if isinstance(d, dict)]
         if cases: w += [table(("持有多久", "买入日", "买入日个数", "买什么", "亏钱的买入日占比 %", "亏钱时平均收益 %", "最差一次 %"), [(k, d["买入日"], d["买入日个数"], "本基金" if j == "基金" else self.short(j), show(d["亏钱的买入日占比%"]), show(d["亏钱时的平均收益%"], none="没有亏过"), show(d["最差一次收益%"])) for k, j, d in cases]), f"- 说的是过去，不是以后亏钱的概率；没有扣申购费和赎回费；相邻买入日的结果很相近，不是独立的样本。{(early := min(d['买入日'][:10] for _, _, d in cases))} 到 {self.now} 的经理是{self.who(early, self.now)}"]
         else: w.append("- 资料没有")
-        w += self.ups_and_downs()
+        w += self.waits()
         big = [x for x in rows_of(self.x.get("A股前三大行业")) if isinstance(x, dict)]; mine = self.full["行业占净值%"]
         lost = [k for k in sorted((k for k in mine if "没有" not in k), key=lambda k: -mine[k])[:3] if k not in [x["行业"] for x in big]]; w.append(f"\n### {'有资料的几个大行业' if lost else '三个最大行业'}现在的情况\n")
         if lost: w.append(f"- {'、'.join(f'{k}（占净值 {show(mine[k])}%）' for k in lost)}也在最大的三个行业里，但资料没有{'、'.join(lost)}的涨跌和估值\n")
@@ -370,15 +370,18 @@ class Sheet:
         return w + [f"估值日期 {max(filter(None, days), default='没有')}。{'只看 A 股。' if self.has_hk() else ''}位置是行业在估值日期的市盈率、市净率，在同一个行业{since}各月末（最后一个是估值日期）的数值里的高低，0 最低、100 最高；收益是行业指数，算到 {self.now}。基金不是一直持有这些行业，见第一章〔同类和大盘背景〕：\n", table(("行业", f"{self.full['季度末']} 占净值 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "用了几个月末", *(f"{k}（{self.ago(k)} 起）%" for k in spans)), [(i["行业"], show(i["占净值%"]), v(i, "市盈率"), v(i, "市盈率分位%", 0), v(i, "市净率"), v(i, "市净率分位%", 0), v(i, "月末个数", 0) + ("（不到三年，位置参考价值低）" if number(z := fields(i.get("估值")).get("月末个数")) and z < 36 else ""), *(show(i["区间收益率%"][k]) for k in spans)) for i in big]), "- 同样几段时间偏股基金指数的收益：" + "，".join(f"{k} {percent(fields(self.y['区间收益率'].get(k)).get(self.avg))}" for k in spans) + "〔业绩和风险〕"]
 
     def ups_and_downs(self):
-        """Months in which the average active fund rose and months in which it did not, and the longest wait for an earlier high."""
+        """Months in which the average active fund rose and months in which it did not."""
         w, rows, name = [], [], self.short(self.avg)
         for label, k, *_ in self.periods():
             x = fields(fields(self.y.get("指数上涨和没有上涨的月份")).get(k))
             for part in ("指数上涨的月份", "指数没有上涨的月份"):
                 if v := fields(x.get(part)): rows.append((f"{k}（{x['从']} 到 {x['到']}）", part.replace("指数", name), v["月数"], show(v["基金平均%"]), show(v["指数平均%"]), self.minus(v["基金平均%"], v["指数平均%"]), v["基金更好的月数"]))
         if rows: w += [f"### {name}上涨和没有上涨的月份\n\n只算完整的月份，收益是每月收益的平均 %；不满一年的时间段没有算〔业绩和风险；程序计算〕：\n", table(("时间段", "哪些月份", "几个月", "本基金平均", f"{name}平均", "本基金减指数（百分点）", "本基金更好的月数"), rows)]
+        return w
+
+    def waits(self):
         waits = [f"{k}，{'本基金' if j == '基金' else self.short(j)}从 {v['从']} 的高点等到 {v['到']}，{v['天数']} 天，{'回到了这个高点' if v['回到了'] else '还没有回到这个高点'}" for k, z in fields(self.y.get("最长多久没有回到前高")).items() for j, v in z.items() if v]
-        return w + ([f"- 最长多久没有回到前高（每一段只看这段时间里的高点）：{'；'.join(waits)}〔业绩和风险；程序计算〕\n"] if waits else [])
+        return [f"- 最长多久没有回到前高（每一段只看这段时间里的高点）：{'；'.join(waits)}〔业绩和风险；程序计算〕\n"] if waits else []
 
     def has_hk(self): return any(isinstance(v, dict) for v in self.h["港股按全球行业分类占净值"].values())
 
@@ -425,7 +428,7 @@ class Sheet:
     def above_the_line(self, size):
         """The size of the fund beside the 50 million yuan below which its reports have to give a warning."""
         ends = sorted(size); q = ends[-1]; v = size[q]; low = [k for k in ends if size[k] < LINE]; gap = self.calc(abs(v - LINE) / 1e8, f"{max(v, LINE):.0f}−{min(v, LINE):.0f}，÷1 亿", 2)
-        return f"- 全基金规模和 5,000 万元（0.50 亿元）的预警线比：最近一个季末 {q} 的全基金规模是 {self.yi(v)} 亿元，比 0.50 亿元{'低' if v < LINE else '高'} {gap} 亿元。{ends[0]} 到 {q} 的 {self.count(ends, '季末的个数')} 个季末里，" + (f"全基金规模低于 0.50 亿元的有 {self.count(low, '低于 5,000 万元的季末个数')} 个：" + "、".join(f"{k} {self.yi(size[k])} 亿元" for k in low[-6:]) + ("（只列最近六个）" if len(low) > 6 else "") if low else "没有一个低于 0.50 亿元") + "。只比了季末，季中的情况看第六部分的红旗〔规模和持有人；程序计算〕"
+        return f"- 全基金规模和 5,000 万元（0.50 亿元）的预警线比：最近一个季末 {q} 的全基金规模是 {self.yi(v)} 亿元，比 0.50 亿元{'低' if v < LINE else '高'} {gap} 亿元。{ends[0]} 到 {q} 的 {self.count(ends, '季末的个数')} 个季末里，" + (f"全基金规模低于 0.50 亿元的有 {self.count(low, '低于 5,000 万元的季末个数')} 个：" + "、".join(f"{k} {self.yi(size[k])} 亿元" for k in low[-6:]) + ("（只列最近六个）" if len(low) > 6 else "") if low else "没有一个低于 0.50 亿元") + "。只比了季末，季中的情况看红旗里“持有人数或净资产过低”那一条〔规模和持有人；程序计算〕"
 
     def scale(self):
         size, units, e = self.g["全基金净资产（元）"], self.units, self.ends; w = ["\n### 规模和持有人\n", f"- 全基金规模（亿元）：{self.course(size.items(), self.yi, served=True)}〔规模和持有人〕", f"- 本份额的份额（万份）：{self.course(units.items(), lambda v: self.wan([v]))}〔规模和持有人〕"]

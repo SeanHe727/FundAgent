@@ -49,7 +49,7 @@ def test_each_chapter_gets_its_own_part_and_the_review_gets_everything(tmp_path,
     meta, sent, found, out = go(tmp_path, monkeypatch); asked = dict((n, said(b)) for n, b in sent)
     assert [n for n, _ in sent] == ORDER and meta["status"] == "ok" and meta["checked"] and not meta["to_look_at"]
     for i, part in enumerate("一二三四五"):
-        t = asked[f"{i + 1}_write"]; assert PARTS["开头"] in t and PARTS[part] in t and not any(PARTS[x] in t for x in "一二三四五六" if x != part)
+        t = asked[f"{i + 1}_write"]; assert PARTS["开头"] in t and PARTS[part] in t and [x for x in "一二三四五六" if x != part and PARTS[x] in t] == (["六"] if part == "四" else [])
         assert t.count("【文件：") == 2 and f"【文件：{W.REFERENCES[i]}】" in t and "五个问题要连起来看" in t and "拿资料逐句核对报告" not in t
     assert PARTS["六"] in asked["6_write"] and PARTS["二"] not in asked["6_write"] and FALL in asked["6_write"]
     assert "\\u" not in asked["1_write"] and "已经写好的几章" not in asked["1_write"] and FALL in asked["3_write"]
