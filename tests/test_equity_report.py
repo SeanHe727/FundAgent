@@ -23,6 +23,9 @@ ENDING = dict(summary=SAME, conclusion="结论一句。", rating="观察", main_
 def fix(part, original, revised, warning=""): return dict(part=part, original=original, revised=revised, evidence="资料原数字", kind="数字", warning=warning)
 
 
+plain = lambda text, finish="stop": dict(text=text, finish=finish)
+
+
 def go(tmp_path, monkeypatch, flags=FLAGS, **change):
     """change: the answers of a step in order, by its name with an s in front (s2_write=[...], sreview=[...]); None for an answer that cannot be read, a number for an HTTP error."""
     monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []; queue = {k[1:]: list(v) for k, v in change.items()}
@@ -30,10 +33,10 @@ def go(tmp_path, monkeypatch, flags=FLAGS, **change):
     def reply(request):
         body = json.loads(request.content); text = "".join(m["content"] for m in body["messages"] if m["role"] == "user"); asked = text.split("资料到这里结束。")[1]
         name = "review" if asked.startswith("现在核对") else "6_write" if asked.startswith("五章都已经写好") else next(f"{n}_write" for n, t in enumerate("一二三四五", 1) if asked.startswith(f"现在只写第{t}章")); sent.append((name, body))
-        usual = dict(corrections=[], rating="观察", rating_reason="证据没有变", contract=None) if name == "review" else ENDING if name == "6_write" else dict(text=FALL if name == "2_write" else SAME)
+        usual = dict(corrections=[], rating="观察", rating_reason="证据没有变", contract=None) if name == "review" else ENDING if name == "6_write" else plain(FALL if name == "2_write" else SAME)
         x = queue[name].pop(0) if queue.get(name) else {}
         if isinstance(x, int): return httpx.Response(x, json={})
-        return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason="stop", message=dict(role="assistant", content="坏的回答" if x is None else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
+        return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason=(x or {}).get("finish", "stop"), message=dict(role="assistant", content="坏的回答" if x is None else (usual | x)["text"] if "text" in usual else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
     meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key")); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
 
 
@@ -59,13 +62,18 @@ def test_writing_thinks_less_than_the_review(tmp_path, monkeypatch):
     assert how == {n: ("max" if n == "review" else "high", True) for n in ORDER} and json.loads((out / "started.json").read_text())["effort"] == {"write": "high", "review": "max"}
 
 
+def test_a_chapter_is_plain_text_and_a_cut_off_one_is_asked_for_again(tmp_path, monkeypatch):
+    text = "第一段说“好”。\n\n第二段说\"坏\"。"; meta, sent, _, _ = go(tmp_path, monkeypatch, s1_write=[plain("写到一半", "length"), plain(text)]); one = [b for n, b in sent if n == "1_write"]
+    assert meta["report"]["chapter1"] == text and len(one) == 2 and meta["errors"] == ["1_write: cut off"] and "response_format" not in one[0] and "JSON" not in said(one[0]) and sent[-1][1]["response_format"] == {"type": "json_object"}
+
+
 def test_the_task_comes_after_the_material(tmp_path, monkeypatch):
     _, sent, _, _ = go(tmp_path, monkeypatch); t = dict((n, b["messages"][-1]["content"]) for n, b in sent)
     assert t["2_write"].index(PARTS["二"]) < t["2_write"].index("现在只写第二章") and t["review"].index(PARTS["六"]) < t["review"].index("现在核对") < t["review"].index(FALL)
 
 
 def test_the_review_corrects_the_part_it_names(tmp_path, monkeypatch):
-    meta, _, found, out = go(tmp_path, monkeypatch, s2_write=[dict(text="近一年涨了 20.2%〔业绩和风险〕。另一句。")], sreview=[dict(corrections=[fix(TWO, "近一年涨了 20.2%", "近一年跌了 20.2%"), fix(ONE, SAME, "改后。")])]); r = meta["report"]
+    meta, _, found, out = go(tmp_path, monkeypatch, s2_write=[plain("近一年涨了 20.2%〔业绩和风险〕。另一句。")], sreview=[dict(corrections=[fix(TWO, "近一年涨了 20.2%", "近一年跌了 20.2%"), fix(ONE, SAME, "改后。")])]); r = meta["report"]
     assert r["chapter2"] == "近一年跌了 20.2%〔业绩和风险〕。另一句。" and r["chapter1"] == "改后。" and r["chapter3"] == r["summary"] == SAME and meta["corrections"] == 2 and not meta["not_applied"]
     assert "近一年涨了 20.2%" in (out / "report_first.md").read_text() and not found["数字问题"] and "没有经过" not in (out / "report_annotated.md").read_text()
 
@@ -75,14 +83,14 @@ def test_a_correction_that_names_the_wrong_part_still_finds_its_sentence():
 
 
 def test_what_the_program_noticed_reaches_the_review(tmp_path, monkeypatch):
-    meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[dict(text="前十大合计占净值 59.4%〔持仓〕。")], s2_write=[dict(text="R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = said(sent[-1][1])
+    meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[plain("前十大合计占净值 59.4%〔持仓〕。")], s2_write=[plain("R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = said(sent[-1][1])
     noticed = meta["reminders"][TWO]; assert len(noticed) == 6 and all(w in x for w, x in zip(("没有注明出处", "红旗编号", "称呼", "0.78 到 0.87", "20.2", "77.7"), noticed))
     assert all(f"- {TWO}：{x}" in t for x in noticed) and not meta["reminders"][ONE] and [x["数字"] for x in found["数字问题"]] == ["20.2", "77.7"]
 
 
 def test_a_warning_taken_away_is_listed(tmp_path, monkeypatch):
     doubt = "持仓可能和合同不符。"; changed = dict(status="没查到", evidence="资料没有定义", source="基金档案")
-    meta, _, _, _ = go(tmp_path, monkeypatch, s1_write=[dict(text=f"{doubt}第二句。第三句。")], sreview=[dict(corrections=[fix(ONE, doubt, "持仓和合同相符。"), fix(ONE, "第二句。", "", "没有依据"), fix(ONE, "第三句。", "改后。")], rating="不建议", contract=changed)])
+    meta, _, _, _ = go(tmp_path, monkeypatch, s1_write=[plain(f"{doubt}第二句。第三句。")], sreview=[dict(corrections=[fix(ONE, doubt, "持仓和合同相符。"), fix(ONE, "第二句。", "", "没有依据"), fix(ONE, "第三句。", "改后。")], rating="不建议", contract=changed)])
     assert [x["what"] for x in meta["to_look_at"]] == ["删掉或减弱了提醒"] * 2 + ["档位从观察改成不建议", "红旗第 6 条从没有改成没查到"] and meta["to_look_at"][1]["warning"] == "没有依据"
 
 
@@ -129,7 +137,7 @@ def test_a_sentence_that_stands_twice_is_left_alone():
 
 
 def test_wrong_sign_and_missing_block_are_found(tmp_path, monkeypatch):
-    _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[dict(text="近一年涨了 20.2%〔业绩和风险，2026-12-21〕。经理看好科技〔经理原话，2025年三季报〕。")])
+    _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[plain("近一年涨了 20.2%〔业绩和风险，2026-12-21〕。经理看好科技〔经理原话，2025年三季报〕。")])
     assert [x["数字"] for x in found["数字问题"]] == ["20.2"] and [x["问题"] for x in found["引用问题"]] == ["没有这个资料块", "资料里没有 2025年三季"]
 
 
@@ -165,7 +173,7 @@ def test_the_model_can_be_changed(tmp_path, monkeypatch):
 
 
 def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):
-    long = "这一句很长，" * 300; meta, sent, found, out = go(tmp_path, monkeypatch, s1_write=[dict(text=long)]); assert "超过上限" not in said(sent[-1][1]).split("资料到这里结束。")[1]
+    long = "这一句很长，" * 300; meta, sent, found, out = go(tmp_path, monkeypatch, s1_write=[plain(long)]); assert "超过上限" not in said(sent[-1][1]).split("资料到这里结束。")[1]
     assert meta["report"]["chapter1"] == long and meta["over_length"] == [f"它持有什么 {W.size(long):,} 字，上限 {W.LIMIT[0]:,} 字"] and "超过建议的上限：它持有什么" in (out / "report_annotated.md").read_text()
     assert "chapter1" in found["没有出处的章"] and "chapter2" not in found["没有出处的章"]
 
@@ -176,4 +184,4 @@ def test_the_table_of_red_flags_uses_the_words_of_the_sheet():
 
 
 def test_sentences_that_say_something_is_missing_are_listed(tmp_path, monkeypatch):
-    s = "资料没有说明这件事。"; _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[dict(text=s)]); assert found["说资料没有的句子"] == [dict(部分="chapter4", 原句=s)]
+    s = "资料没有说明这件事。"; _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[plain(s)]); assert found["说资料没有的句子"] == [dict(部分="chapter4", 原句=s)]

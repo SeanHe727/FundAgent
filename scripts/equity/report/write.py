@@ -48,10 +48,6 @@ class RedFlag(BaseModel):
     source: str = Field(description="出处")
 
 
-class Chapter(BaseModel):
-    text: str = Field(description="这一章的正文，不写标题")
-
-
 class Ending(BaseModel):
     summary: str = Field(description="摘要")
     conclusion: str = Field(description="结论的正文，不写标题")
@@ -83,7 +79,7 @@ def skill_text(*names):
 
 REFERENCES = [f.relative_to(SKILL).as_posix() for f in sorted((SKILL / "references").glob("*.md"))]
 ANSWER = "\n只输出一个 JSON 对象，不写别的内容。它要符合这个格式：\n"
-rules = lambda kind, *files: skill_text(*files) + ANSWER + json.dumps(kind.model_json_schema(), ensure_ascii=False)
+rules = lambda kind, *files: skill_text(*files) + ("\n只输出正文。\n" if kind is str else ANSWER + json.dumps(kind.model_json_schema(), ensure_ascii=False))      # a chapter is plain text: a long text inside JSON broke in 7 of 47 answers
 
 
 size = lambda text: len(re.sub(r"〔[^〕]*〕|\s", "", text))      # characters of a text without its sources
@@ -213,9 +209,9 @@ async def write(p, transport=None, key=None):
         async def ask(name, kind, files, text, lost=None):
             """One step: the answer, or None after CALLS tries. lost(answer) gives the sentences to be corrected that are not in the text."""
             nonlocal now, tries
-            if name in steps: return kind.model_validate(steps[name])
+            if name in steps: return steps[name] if kind is str else kind.model_validate(steps[name])
             now, tries, last = name, 0, None; system = rules(kind, *files); (out / "prompts").mkdir(exist_ok=True); save(f"prompts/{name}.txt", f"{system}\n\n========\n\n{text}")
-            agent = Agent(OpenAIChatModel(MODEL, provider=DeepSeekProvider(openai_client=client)), output_type=PromptedOutput(kind, template=False), instructions=system, model_settings=setting("review" if name == "review" else "write"), retries=1 if lost else 0)
+            agent = Agent(OpenAIChatModel(MODEL, provider=DeepSeekProvider(openai_client=client)), output_type=str if kind is str else PromptedOutput(kind, template=False), instructions=system, model_settings=setting("review" if name == "review" else "write"), retries=1 if lost else 0)
 
             @agent.output_validator
             def fits(x):
@@ -226,19 +222,21 @@ async def write(p, transport=None, key=None):
             answer = None
             while answer is None and tries < CALLS:
                 if spent(OUT) + TOGETHER * CALLS * worst_call() > BUDGET: errors.append(f"{name}: the budget could be passed, not asked"); break
-                try: answer = (await agent.run(text)).output
+                try:
+                    answer = (await agent.run(text)).output
+                    if kind is str and calls[-1]["finish"] == "length": answer = None; errors.append(f"{name}: cut off")
                 except Exception as e:
                     errors.append(f"{name}: {type(e).__name__}" + (f": {e}"[:300] if isinstance(e, UnexpectedModelBehavior) else ""))
                     if calls and calls[-1]["status"] in (400, 401, 402, 403, 422): break      # asking again would not help
             answer = answer or last
-            if answer: steps[name] = answer.model_dump(); save("steps.json", steps)
+            if answer: steps[name] = answer if kind is str else answer.model_dump(); save("steps.json", steps)
             return answer
 
         chapters, noticed, ending, review, left = [], {}, None, None, []
         for i in range(len(CHAPTERS)):
-            draft = await ask(f"{i + 1}_write", Chapter, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters)}\n\n{task(i)}")
-            if not draft or not draft.text.strip(): break
-            chapters.append(draft.text)
+            draft = await ask(f"{i + 1}_write", str, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters)}\n\n{task(i)}")
+            if not draft or not draft.strip(): break
+            chapters.append(draft.strip())
         if len(chapters) == len(CHAPTERS): ending = await ask("6_write", Ending, ("SKILL.md", REFERENCES[5]), f"{material(p, 5, chapters)}\n\n{task(5)}")
         firsts, first_ending = chapters, ending
         if ending:
