@@ -1,6 +1,6 @@
 """Write one report per fund with DeepSeek, chapter by chapter, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--model NAME] [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--effort high|max] [--settle] CODE [...]
 
 Each of the five chapters is written from the opening part of the fund sheet, its own part and the chapters already finished, then checked
 by a fresh call that reads the same input and returns only corrections, which the program puts in. The summary, the conclusion and the
@@ -8,7 +8,7 @@ rating are written last, from the finished chapters and the red flags, and check
 program; the model judges only R6. A step asks a second time only after a network error, a cut-off or an unreadable answer, or when a
 sentence to be corrected is not found. When a check fails, the unchecked text is kept and the report says so.
 Keeps everything in data/equity/runs/RUN/CODE/ and never overwrites a report; a run that stopped halfway goes on from the last finished
-step. Nothing is sent when the worst case would pass the budget. The funds kept for the last check are refused without --settle."""
+step. No step starts when it could take the run past the budget. The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
 from pathlib import Path
 from typing import Literal
@@ -19,11 +19,12 @@ from check import not_in_sheet
 
 MODEL, RUNS, SKILL = "deepseek-flash", ROOT / "data/equity/runs", ROOT / "skills/fund_analyst"; OUT = RUNS
 CALLS = 2      # calls allowed in each step
-SETTING = {**SETTINGS, "max_tokens": 32_000, "timeout": 900}      # thinking counts as output
+EFFORT = {"high": 32_000, "max": 64_000}      # how hard the model thinks, and the longest answer allowed; thinking counts as output
+SETTING = {**SETTINGS, "max_tokens": EFFORT["high"], "timeout": 900}
+BUDGET, TOGETHER = float("inf"), 1      # dollars for the run, and how many funds are written at the same time
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
-LENGTH = (800, 600, 500, 500, 150)      # characters asked for in each chapter; 350 are left for the conclusion
-OVER = 1.2      # a chapter longer than its length by this much is sent to the check with the request to shorten it
-STEPS = 2 * (len(CHAPTERS) + 1)
+LENGTH = (1000, 900, 600, 500, 150, 350)      # characters suggested for each chapter and for the conclusion
+LIMIT = (1300, 1200, 800, 650, 200, 450)      # beyond this a chapter is only marked as long; nothing is cut
 worst_call = lambda: 2 * (40_000 * PRICES[MODEL][1] + SETTING["max_tokens"] * PRICES[MODEL][2]) / 1e6      # dollars for one call at the peak price: a longer input than any so far and the longest answer allowed
 IDS = tuple(f"R{i}" for i in range(1, 13)); RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
 FLAG = "已公告清盘或终止合同 年报非标准审计意见 经理被立案或严重处罚 人数或净值预警 现任经理不到一年 买的和合同方向不符 改过业绩比较基准 规模一年翻倍 大跌时换经理且接手人经验不足 单个持有人占20%以上 前十大里有ST 限购或暂停申购".split()
@@ -78,6 +79,11 @@ rules = lambda kind, *files: skill_text(*files) + ANSWER + json.dumps(kind.model
 size = lambda text: len(re.sub(r"〔[^〕]*〕|\s", "", text))      # characters of a text without its sources
 
 
+def too_long(texts):
+    """A line for every chapter, or the conclusion, that is over its limit."""
+    return [f"{t[2:] if i < 5 else t} {size(x):,} 字，上限 {LIMIT[i]:,} 字" for i, (t, x) in enumerate(zip((*CHAPTERS, "结论"), texts)) if size(x) > LIMIT[i]]
+
+
 def finished(chapters):
     """The chapters written so far, for the steps after them."""
     return "\n\n".join(f"【{CHAPTERS[i]}】\n{t}" for i, t in enumerate(chapters))
@@ -90,15 +96,15 @@ def material(p, i, chapters):
 
 
 def task(i):
-    if i == 5: return "资料到这里结束。五章都已经写好，现在写报告的摘要、结论、档位和主要原因，并判断红旗第 6 条。只用上面的几章、红旗和开头里的内容，不加新的事实。结论约 350 字。其余红旗的结果由程序填写，不用重复。"
+    if i == 5: return f"资料到这里结束。五章都已经写好，现在写报告的摘要、结论、档位和主要原因，并判断红旗第 6 条。只用上面的几章、红旗和开头里的内容，不加新的事实。结论建议 {LENGTH[5]} 字左右，上限 {LIMIT[5]} 字。其余红旗的结果由程序填写，不用重复。"
     before = "前面几章只供对照，说法要和它们一致，内容不用重复。" if i else ""
-    return f"资料到这里结束。现在只写第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”，约 {LENGTH[i]} 字，不写标题。{before}其他各章、红旗、摘要和结论另外写，这里不写。"
+    return f"资料到这里结束。现在只写第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”，建议 {LENGTH[i]} 字左右，上限 {LIMIT[i]} 字，不写标题。{before}其他各章、红旗、摘要和结论另外写，这里不写。"
 
 
 def check_task(i, body, noticed):
     what = "摘要、结论、档位、主要原因和红旗第 6 条" if i == 5 else f"第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”"
     scope = "" if i == 5 else "其他各章、红旗、摘要、结论和档位不在这一次里，核对说明中和它们有关的几条这次不用管。"
-    if i < 5: scope += f"这一章约 {LENGTH[i]} 字，现在是 {size(body)} 字（不算出处）。" + ("已经超出，删掉对判断帮助最小的句子；" if size(body) > OVER * LENGTH[i] else "") + "补充漏掉的内容时，换掉次要的句子，不要越改越长。"
+    if i < 5: scope += f"这一章建议 {LENGTH[i]} 字左右，上限 {LIMIT[i]} 字，现在是 {size(body)} 字（不算出处）。" + ("已经超过上限，看看有没有重复或次要的内容可以精简，影响判断的内容留着。" if size(body) > LIMIT[i] else "") + "补充漏掉的内容时，写得简短。"
     found = "\n\n程序先查到的几处：\n" + "\n".join(f"- {x}" for x in noticed) if noticed else ""
     return f"资料到这里结束。现在只核对下面写好的{what}。{scope}\n\n{body}{found}"
 
@@ -169,8 +175,8 @@ async def write(p, transport=None, key=None):
     code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
     out.mkdir(parents=True, exist_ok=True); old = lambda name, empty: json.loads((out / name).read_text()) if (out / name).exists() else empty
     save = lambda name, x: (out / name).write_text(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, indent=1))
-    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "check.md").encode()).hexdigest())
-    assert old("started.json", before) == before, f"{code}: a run started with another model, input or skill cannot go on"
+    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "check.md").encode()).hexdigest(), effort=SETTING["openai_reasoning_effort"])
+    assert old("started.json", before) == before, f"{code}: a run started with another model, effort, input or skill cannot go on"
     save("started.json", before); save("input.txt", p["text"]); save("parts.json", p["parts"]); save("skill.txt", skill_text("SKILL.md", *REFERENCES, "check.md")); save("flags_by_code.json", p["flags"])
     calls, steps, errors, now, tries = old("calls.json", []), old("steps.json", {}), [], "", 0
 
@@ -201,6 +207,7 @@ async def write(p, transport=None, key=None):
                 return x
             answer = None
             while answer is None and tries < CALLS:
+                if spent(OUT) + TOGETHER * CALLS * worst_call() > BUDGET: errors.append(f"{name}: the budget could be passed, not asked"); break
                 try: answer = (await agent.run(text)).output
                 except Exception as e:
                     errors.append(f"{name}: {type(e).__name__}" + (f": {e}"[:300] if isinstance(e, UnexpectedModelBehavior) else ""))
@@ -224,12 +231,13 @@ async def write(p, transport=None, key=None):
             check = await ask("6_check", EndingCheck, (*files, "check.md"), f"{text}\n\n{check_task(5, ending_body(ending), noticed['结论'])}", lambda c: corrected_ending(first_ending, c)[1])
             if check: ending, lost = corrected_ending(ending, check); left += [dict(part="摘要、结论", **c.model_dump()) for c in lost]
             else: unchecked.append("摘要和结论")
+    long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
     spent_on = lambda c: {k: c["body"].get("usage", {}).get(k) for k in ("prompt_tokens", "prompt_cache_hit_tokens", "completion_tokens")}
-    meta = dict(status="ok" if report else "failed", checked=not unchecked, unchecked=unchecked, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings=SETTING, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections={k: len(v["corrections"]) for k, v in steps.items() if k.endswith("check")}, not_applied=left, reminders=noticed, report=report, first_report=first)
+    meta = dict(status="ok" if report else "failed", checked=not unchecked, unchecked=unchecked, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings=SETTING, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections={k: len(v["corrections"]) for k, v in steps.items() if k.endswith("check")}, not_applied=left, over_length=long, reminders=noticed, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
-        note = "；".join(([f"{'、'.join(unchecked)}没有经过第二遍核对"] if unchecked else []) + ([f"第二遍核对提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else [])) or None
+        note = "；".join(([f"{'、'.join(unchecked)}没有经过第二遍核对"] if unchecked else []) + ([f"第二遍核对提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None
         full = render(report, p, note); save("report_first.md", render(first, p)); save("report_annotated.md", full); save("report_basic.md", plain(full))
     print({k: v for k, v in meta.items() if k not in ("report", "first_report", "calls", "not_applied")}, "rating", report and report["rating"], flush=True); return meta
 
@@ -238,15 +246,16 @@ def spent(folder): return sum(c["cost_usd"] for f in folder.glob("*/calls.json")
 
 
 async def main(ready, budget, **kw):
-    worst = spent(OUT) + len(ready) * STEPS * CALLS * worst_call()
-    if worst > budget: raise SystemExit(f"could cost up to {worst:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
+    global BUDGET, TOGETHER
+    BUDGET, TOGETHER = budget, len(ready); least = spent(OUT) + TOGETHER * CALLS * worst_call()
+    if least > budget: raise SystemExit(f"the first step alone could bring the run to {least:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
     return await asyncio.gather(*(write(p, **kw) for p in ready))
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--effort", choices=list(EFFORT), default="high"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
-    OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
+    OUT, MODEL = RUNS / a.run, a.model; SETTING.update(openai_reasoning_effort=a.effort, max_tokens=EFFORT[a.effort]); ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
     asyncio.run(main(ready, a.budget))

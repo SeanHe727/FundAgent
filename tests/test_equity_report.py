@@ -122,9 +122,15 @@ def test_frozen_data_cannot_be_changed_or_replaced(tmp_path, monkeypatch):
 
 
 def test_nothing_is_sent_beyond_the_budget(tmp_path, monkeypatch):
-    monkeypatch.setattr(W, "OUT", tmp_path); sent = []
-    with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 1.5 * W.STEPS * W.CALLS * W.worst_call(), transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
+    monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(W, "BUDGET", 0); monkeypatch.setattr(W, "TOGETHER", 1); sent = []
+    with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 1.5 * W.CALLS * W.worst_call(), transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
     assert not sent
+
+
+def test_a_run_stops_before_the_step_that_could_pass_the_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(W, "TOGETHER", 1); monkeypatch.setattr(W, "BUDGET", W.CALLS * W.worst_call()); meta, sent, _, out = go(tmp_path, monkeypatch)
+    assert len(sent) == 1 and meta["status"] == "failed" and "budget" in meta["errors"][0] and not (out / "result.json").exists()
+    monkeypatch.setattr(W, "BUDGET", 100); meta, sent, _, _ = go(tmp_path, monkeypatch); assert meta["status"] == "ok" and len(sent) == 11
 
 
 def test_page_footer_is_taken_out_of_a_sentence():
@@ -139,8 +145,9 @@ def test_the_model_can_be_changed(tmp_path, monkeypatch):
 
 
 def test_the_check_is_told_how_long_the_chapter_is(tmp_path, monkeypatch):
-    long = "这一句很长，" * 300; meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[dict(text=long)]); t = dict((n, said(b)) for n, b in sent)
-    assert f"约 {W.LENGTH[0]} 字，现在是 {W.size(long)} 字" in t["1_check"] and "已经超出" in t["1_check"] and "已经超出" not in t["2_check"] and "不要越改越长" in t["2_check"] and "不要越改越长" not in t["6_check"]
+    long = "这一句很长，" * 300; meta, sent, found, out = go(tmp_path, monkeypatch, s1_write=[dict(text=long)]); t = dict((n, said(b)) for n, b in sent)
+    assert f"建议 {W.LENGTH[0]} 字左右，上限 {W.LIMIT[0]} 字，现在是 {W.size(long)} 字" in t["1_check"] and "已经超过上限" in t["1_check"] and "已经超过上限" not in t["2_check"] and f"上限 {W.LIMIT[1]} 字" in t["2_check"] and "这一章建议" not in t["6_check"]
+    assert meta["report"]["chapter1"] == long and meta["over_length"] == [f"它持有什么 {W.size(long):,} 字，上限 {W.LIMIT[0]:,} 字"] and "超过建议的上限：它持有什么" in (out / "report_annotated.md").read_text()
     assert "chapter1" in found["没有出处的章"] and "chapter2" not in found["没有出处的章"]
 
 
