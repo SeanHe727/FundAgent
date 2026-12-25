@@ -25,7 +25,9 @@ def test_a_notice_counts_even_when_no_report_has_said_it_yet():
     assert state(go(notices=[("2029-12-01", "关于某基金资产净值连续低于5000万元的提示性公告"), ("2030-12-21", "关于某基金基金合同终止的公告"), ("2030-05-01", "关于终止某公司办理销售业务的公告"), ("2030-06-01", "某基金基金份额净值估值调整的公告")])) == ["没有"] * 3      # too old, after the day, or about something else
 
 
-def test_the_end_of_the_fund(): assert state(go(notices=[("2030-11-01", "关于某基金基金合同终止及基金财产清算的公告")])) == ["有", "没有", "没有"]
+def test_the_end_of_the_fund():
+    for title in ("关于某基金基金合同终止及基金财产清算的公告", "关于某基金基金合同终止及基金财产清算的提示性公告", "某基金清算报告提示性公告"): assert state(go(notices=[("2030-11-01", title)])) == ["有", "没有", "没有"], title
+    for title in ("关于某基金可能触发基金合同终止情形的提示性公告", "关于召开持有人大会审议终止基金合同有关事项的公告"): assert state(go(notices=[("2030-11-01", title)])) == ["没有", "没有", "有"], title
 
 
 def test_the_opinion_of_the_auditor(): assert state(go({"2029FY": text(OK, "带强调事项段的无保留意见")}))[1] == "有"

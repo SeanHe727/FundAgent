@@ -377,8 +377,8 @@ class Sheet:
             for part in ("指数上涨的月份", "指数没有上涨的月份"):
                 if v := fields(x.get(part)): rows.append((f"{k}（{x['从']} 到 {x['到']}）", part.replace("指数", name), v["月数"], show(v["基金平均%"]), show(v["指数平均%"]), self.minus(v["基金平均%"], v["指数平均%"]), v["基金更好的月数"]))
         if rows: w += [f"### {name}上涨和没有上涨的月份\n\n只算完整的月份，收益是每月收益的平均 %；不满一年的时间段没有算〔业绩和风险；程序计算〕：\n", table(("时间段", "哪些月份", "几个月", "本基金平均", f"{name}平均", "本基金减指数（百分点）", "本基金更好的月数"), rows)]
-        waits = [f"{k}，{'本基金' if j == '基金' else self.short(j)}从 {v['从']} 的高点等到 {v['到']}，{v['天数']} 天，{'回到了这个高点' if v['回到了'] else '还没有回到这个高点'}" for _, k, *_ in self.periods() for j, v in fields(fields(self.y.get("最长多久没有回到前高")).get(k)).items() if v]
-        return w + ([f"- 最长多久没有回到前高：{'；'.join(waits)}〔业绩和风险；程序计算〕\n"] if waits else [])
+        waits = [f"{k}，{'本基金' if j == '基金' else self.short(j)}从 {v['从']} 的高点等到 {v['到']}，{v['天数']} 天，{'回到了这个高点' if v['回到了'] else '还没有回到这个高点'}" for k, z in fields(self.y.get("最长多久没有回到前高")).items() for j, v in z.items() if v]
+        return w + ([f"- 最长多久没有回到前高（每一段只看这段时间里的高点）：{'；'.join(waits)}〔业绩和风险；程序计算〕\n"] if waits else [])
 
     def has_hk(self): return any(isinstance(v, dict) for v in self.h["港股按全球行业分类占净值"].values())
 

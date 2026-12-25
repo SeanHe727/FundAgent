@@ -91,7 +91,7 @@ def prepare(code, everything=False):
     if x: blocks[1]["由基金管理人承担的费用"] = {"报告": r, "原文": x}
     unit, _, paid, total = B.nav(code); levels(blocks[3], (unit, total), paid); blocks[3]["季末再投资净值"] = {q: float(total[total.index <= q].iloc[-1]) for q in blocks[7]["本份额每季规模"] if total.index[0] <= q}; changes.append("最大回撤旁边写出高点、低点和最后一天的数值")
     avg = next(k for k in B.IX if "偏股型基金指数" in k); index = B.IX[avg][B.IX[avg].index <= day]; tenure = blocks[3]["现任经理任期内"]; starts = {**({f"{t['经理']}任期内": t["上任日期"] for t in tenure} if isinstance(tenure, list) else {}), **{k: d for k, d in PERIODS(day).items() if total.index[0] <= d}}
-    blocks[3]["指数上涨和没有上涨的月份"] = {k: x for k, d in starts.items() if index.index[0] <= d and (x := both_ways(total, index, d))}; blocks[3]["最长多久没有回到前高"] = {k: {"基金": longest_wait(total, d), **({avg: longest_wait(index, d)} if index.index[0] <= d else {})} for k, d in starts.items()}; changes.append("算出指数涨跌月份里的表现，和最长多久没有回到前高")
+    blocks[3]["指数上涨和没有上涨的月份"] = {k: x for k, d in starts.items() if index.index[0] <= d and (x := both_ways(total, index, d))}; blocks[3]["最长多久没有回到前高"] = {k: {"基金": longest_wait(total, d), **({avg: longest_wait(index, d)} if index.index[0] <= d else {})} for k, d in {**starts, f"有净值以来（{total.index[0]} 起）": total.index[0]}.items()}; changes.append("算出指数涨跌月份里的表现，和最长多久没有回到前高")
     blocks[7]["单个持有人占到 20% 以上"] = large_holder(code, day); blocks[1]["还没有恢复的限购公告"] = closed(code, day)
     late = []      # nothing published after the analysis date, block by block
     def walk(x, path):

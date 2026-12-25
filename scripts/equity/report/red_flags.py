@@ -4,15 +4,16 @@ Pure function, no files. 有 rests on words that were published; what was not on
 import re
 from investment_agent.fund_facts import audit_opinion, distinct, section, warned
 
-LOW = r"(?:资产净值|净资产).{0,20}(?:低于|预警)|持有人.{0,12}(?:不满|不足|低于)|可能.{0,10}(?:终止|清算)|(?:终止|清算).{0,10}(?:可能|提示)"      # titles of notices that warn, before the fund is ended
-ENDED = r"基金合同终止|终止基金合同|财产清算|清算报告"
+SMALL = r"(?:资产净值|净资产).{0,20}(?:低于|预警)|持有人.{0,12}(?:不满|不足|低于)"      # titles of notices about too few assets or holders
+END = r"基金合同终止|终止基金合同|财产清算|清算报告|可能.{0,10}(?:终止|清算)"
+NOT_YET = r"可能|或将|拟|触发|召开|审议|议案|资产净值.{0,20}低于"      # an end that is only feared or proposed is a warning; 提示 alone does not make it one
 
 
 def red_flags(day, reports, dates, notices, size, people=None):
     """reports: {"2026Q3": its text without spaces, or None when it is not on file}, all published by day; dates: {"2026Q3": the day it was published};
     notices: [(day, title)]; size: (quarter end, net assets of the whole fund in yuan); people: (report day, number of holders)."""
     ago = f"{int(day[:4]) - 1}{day[4:]}"; known = [(d, t) for d, t in notices if d <= day]; put = lambda s, why, src: {"结果": s, "依据": why, "出处": src}; told = lambda x: "；".join(f"{d} 公告《{t}》" for d, t in x)
-    low = [(d, t) for d, t in known if d >= ago and re.search(LOW, t)]; ended = [(d, t) for d, t in known if re.search(ENDED, t) and not re.search(LOW, t)]
+    low = [(d, t) for d, t in known if d >= ago and (re.search(SMALL, t) or re.search(END, t) and re.search(NOT_YET, t))]; ended = [(d, t) for d, t in known if re.search(END, t) and not re.search(NOT_YET, t)]
     out = {"已公告清盘或终止合同": put("有" if ended else "没有", told(ended) or "只看了公告标题，标题里没有基金合同已经终止或清算", "基金公告标题")}
 
     y = max((r for r in reports if r.endswith("FY")), default=None); s = audit_opinion(reports[y]) if y and reports[y] else None
