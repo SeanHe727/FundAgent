@@ -66,7 +66,7 @@ def test_a_corrected_chapter_is_what_later_steps_read(tmp_path, monkeypatch):
 
 
 def test_what_the_program_noticed_reaches_the_check_of_that_chapter(tmp_path, monkeypatch):
-    meta, sent, found, _ = go(tmp_path, monkeypatch, s2_write=[dict(text="R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = dict((n, said(b)) for n, b in sent)
+    meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[dict(text="前十大合计占净值 59.4%〔持仓〕。")], s2_write=[dict(text="R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = dict((n, said(b)) for n, b in sent)
     noticed = meta["reminders"][W.CHAPTERS[1]]; assert len(noticed) == 6 and all(w in x for w, x in zip(("没有注明出处", "红旗编号", "称呼", "0.78 到 0.87", "20.2", "77.7"), noticed))
     assert all(x in t["2_check"] for x in noticed) and "程序先查到的几处：" not in t["1_check"] and [x["数字"] for x in found["数字问题"]] == ["20.2", "77.7"]
 
