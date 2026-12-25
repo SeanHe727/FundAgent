@@ -5,7 +5,7 @@ import json, re, sys
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
 import build10 as B
-from investment_agent.fund_facts import audit_opinion, denies_large_holder, in_office, readable, section
+from investment_agent.fund_facts import audit_opinion, denies_large_holder, distinct, in_office, readable, section
 
 TEN = ROOT / "data/equity/ten"; TAKEN = "2026-12-22 至 23"
 NAMES = {1: "基金档案", 2: "基金经理", 3: "业绩和风险", 4: "持仓", 5: "持有的公司", 6: "经理原话", 7: "规模和持有人", 8: "同类和大盘背景", 9: "程序估算"}
@@ -39,7 +39,7 @@ def flags(code, day, blocks):
     # R4
     said = {r: section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明") for r in recent}; bad = {r: s for r, s in said.items() if s and re.search(r"(出现|存在|发生)[^。]{0,40}(低于5000万元|低于5,000万元|低于五千万元|不满200人|不满二百人)", re.sub(r"(未|没有|不)(出现|存在|发生)[^；。]*", "", s))}
     size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元" + (f"；{n['报告期']} 持有人 {n['户数']:,.0f} 户" if isinstance(n, dict) and n["户数"] else "")
-    put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f'{r} 报告原文：{bad[r]}' for r in sorted(bad, reverse=True))}；" if bad else "已有的最近一年报告里，预警说明都没有这种情形；") + tail, "基金报告；7 规模和持有人")
+    put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f"{'、'.join(r)} 报告原文" + (f'（文字取自 {r[0]}，其余相同或只是截止日期更早）' if len(r) > 1 else '') + f'：{x}' for r, x in distinct(bad))}；" if bad else "已有的最近一年报告里，预警说明都没有这种情形；") + tail, "基金报告；7 规模和持有人")
     # R5 and R9: people still serving, from the latest report
     bio = b[2]["最近一份报告里的简介"]; bio = bio["原文"] if isinstance(bio, dict) else ""; people = list(b[2]["现任"]) if isinstance(b[2]["现任"], dict) else []; serving = in_office(bio, people); starts = [d for _, d, _ in serving]; known = bool(serving)
     put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people) or '姓名没有取到'}，任职日期 {'、'.join(starts) or '没有取到'}", "2 基金经理")
@@ -69,6 +69,7 @@ def gaps(code, day, blocks):
     out = []; b4, b5, b8 = blocks[4], blocks[5], blocks[8]; lack = lambda x: x in (None, B.LACK, [], {})
     due = [r for _, r in published(code, day)]; first = next((i for i, r in enumerate(due) if on_file(code, r)), 0); lost = [r for r in due[first:] if not on_file(code, r)]
     if lost: out.append(f"{'、'.join(lost)} 的定期报告已经公布，但没有取到")
+    if re.search(r"申购-后端(?: --)+ 赎回费", str(blocks[1]["费率"])): out.append("申购费")
     if lack(blocks[2]["现任"]): out.append("现任经理的履历和管过的其他基金")
     for k, w in (("现任经理任期内", "现任经理任期内的收益和风险"), ("和合同基准比", "和合同基准的比较")):
         if lack(blocks[3][k]): out.append(w)

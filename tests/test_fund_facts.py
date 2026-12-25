@@ -1,6 +1,6 @@
 import pandas as pd, pytest
 
-from investment_agent.fund_facts import audit_opinion, benchmark_returns, denies_large_holder, in_office, left, predecessors, readable, section, shares, side_by_side, size_class, style, tally, terms, weighted_median
+from investment_agent.fund_facts import audit_opinion, benchmark_returns, denies_large_holder, distinct, first_day, in_office, left, predecessors, readable, section, shares, side_by_side, size_class, sole_name, style, tally, terms, weighted_median
 
 
 def test_first_table_and_third_column():
@@ -63,6 +63,9 @@ HEAD = "姓名 职务任本基金的基金经理（助理）期限 证券从业�
     (HEAD + "丁戊己 副总经理 2021- 08-24 2025- 08-09 18年某大学硕士。甲乙 基金经理 2025- 04-28 - 10年某大学硕士。", [("丁戊己", "2021-08-24", "2025-08-09")]),
     (HEAD + "甲乙 基金经理 2023 年 5 月 30 日 2024年12月26日 4某大学硕士，现任基金经理。丙丁戊基 金 经理、副总经理、首席 投 资官2018 年 9 月28 日 2024年10月17日 13金融学硕士。", [("甲乙", "2023-05-30", "2024-12-26"), ("丙丁戊", "2018-09-28", "2024-10-17")]),
     (HEAD + "甲乙 基金经理 2018-08-0 2 - 15年某大学硕士。", []),
+    (HEAD + "甲乙研究部总监；基金经理2014 年11月21日 2024年1月3日 12 年某大学硕士。", [("甲乙", "2014-11-21", "2024-01-03")]),
+    (HEAD + "甲乙丙宏观策略部总经理兼行业研究部研究总监/基金经理 2020-08-26 2025-03-26 9年某大学硕士。", [("甲乙丙", "2020-08-26", "2025-03-26")]),
+    (HEAD + "甲乙 基金经理 2025-04-28 - 10 年证券投资经验 丙丁 2020-01-02 2023-03-04 8年", [(None, "2020-01-02", "2023-03-04")]),
     ("某大学硕士具有基金从业资格 甲乙 2020-01-02 2023-03-04 8年", [(None, "2020-01-02", "2023-03-04")])])
 def test_managers_who_left(bio, rows): assert left(bio) == rows
 
@@ -77,8 +80,24 @@ def test_predecessors_come_from_all_reports_and_must_agree():
 
 def test_time_shared_with_others():
     gone = [{"经理": "旧", "任职日期": "2023-01-01", "离任日期": "2025-04-10"}, {"经理": "更旧", "任职日期": "2020-01-01", "离任日期": "2023-01-01"}]
-    assert side_by_side([("新", "2024-12-31")], gone, "2026-12-21") == {"新": [{"和谁": "旧", "从": "2024-12-31", "到": "2025-04-10"}]}
-    assert side_by_side([("甲", "2020-01-01"), ("乙", "2022-01-01")], [], "2026-12-21")["乙"] == [{"和谁": "甲", "从": "2022-01-01", "到": "2026-12-21，仍在共同管理"}] and side_by_side([("甲", "2020-01-01")], [], "2026-12-21") == {"甲": "没有和别人共同管理过"}
+    assert side_by_side([("新", "2024-12-31")], gone, "2026-12-21", "2024-07-01") == {"新": {"共同管理": [{"和谁": "旧", "从": "2024-12-31", "到": "2025-04-10"}]}}
+    assert side_by_side([("新", "2024-12-31")], [], "2026-12-21", "2024-07-01") == {"新": {"共同管理": "没有"}}
+
+
+def test_time_before_the_first_report_is_not_called_alone():
+    x = side_by_side([("甲", "2020-01-01"), ("乙", "2022-01-01")], [], "2026-12-21", "2024-07-01", {"2019-01-01", "2022-01-05", "2025-01-01"})
+    assert x["甲"]["共同管理"] == [{"和谁": "乙", "从": "2022-01-01", "到": "2026-12-21，仍在共同管理"}] and x["甲"]["没查到"].endswith("变更公告：2022-01-05")
+    assert side_by_side([("甲", "2020-01-01")], [], "2026-12-21", "2024-07-01")["甲"]["共同管理"] == "手上的报告里没有" and [first_day(t) for t in ("2024Q3", "2024H1", "2024FY")] == ["2024-07-01", "2024-01-01", "2024-01-01"]
+
+
+def test_only_manager_is_read_from_the_table(): assert sole_name(HEAD + "甲乙基金经理 2025-03-26 - 21.9 某大学硕士。") == "甲乙" and sole_name(HEAD) is None
+
+
+def test_repeated_passages_are_given_once():
+    s = lambda a, b: f"本基金出现资产净值低于5000万元的情形（{a}-{b}），费用由管理人承担。"; x = {"2026Q1": s("2024年8月29日", "2026年3月31日"), "2026Q3": s("2024年8月29日", "2026年9月30日"), "2025Q4": s("2024年8月29日", "2025年12月31日")}
+    assert distinct(x) == [(["2026Q3", "2026Q1", "2025Q4"], x["2026Q3"])]
+    y = {"2026H1": s("2026年5月14日", "2026年6月24日"), "2026Q2": s("2026年5月14日", "2026年6月24日"), "2026Q3": s("2026年7月2日", "2026年7月30日")}
+    assert distinct(y) == [(["2026Q3"], y["2026Q3"]), (["2026Q2", "2026H1"], y["2026H1"])]
 
 
 def test_other_funds_are_counted_over_all_of_them():

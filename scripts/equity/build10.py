@@ -6,7 +6,7 @@ import ast, io, json, re, sqlite3, sys
 import numpy as np, pandas as pd
 import steady as S, report_text as R, compare_peers as P
 from fetch10 import FUNDS, quarters, halves, saved, is_a, market, stocks, parse_report_title
-from investment_agent.fund_facts import benchmark_returns, in_office, predecessors, shares, side_by_side, size_class, style, tally, terms
+from investment_agent.fund_facts import benchmark_returns, first_day, in_office, predecessors, shares, side_by_side, size_class, sole_name, style, tally, terms
 from investment_agent.holding_risk import after_holding, common_days, risk
 from select10 import ASOF, text, plain, rows, about, share
 LACK = "缺"; OUT = S.HOME / "packets_v4"; T = S.HOME / "text"; KIND = {"03-31": ("Q1",), "06-30": ("Q2", "H1"), "09-30": ("Q3",), "12-31": ("Q4", "FY")}; DAY = "2026-12-22 至 23 取得"
@@ -144,7 +144,7 @@ def build(fund, dates, checks):
     who = {}
     for m in re.findall(r"mInfo\.php\?mid=(\d+)", text(saved(f"sina/{c}/JJGK.html"))):
         x = plain(text(saved(f"sina/{c}/manager_{m}.html"))).replace("&nbsp;", " ")
-        if "简历" in x: n = re.search(r"基金经理 (\S+) 年龄", x); who[n[1] if n else m] = dict(简历=re.sub(r"\s*…… 详细&gt;&gt;\s*", "", x[x.index("简历 ") + 3:x.index("历史业绩")]).strip(), 任职记录=[dict(基金=p, 公司=o, 类型=t_, 起=s0.replace("/", "-"), 止=e, 任期回报=g) for p, o, t_, s0, e, g in re.findall(r"(?<=\s)(\S+) (\S+基金|\S+) (\S+型) (20\d\d/\d\d/\d\d) *- *(至今|20\d\d/\d\d/\d\d) (-?[\d.]+%|--)", x[x.index("历史业绩"):])])
+        if "简历" in x: n = re.search(r"基金经理 (\S+) 年龄", x); who[n[1] if n else m] = dict(简历=re.sub(r"\s*…… 详细&gt;&gt;\s*", "", x[x.index("简历 ") + 3:x.index("历史业绩")]).strip(), 任职记录=[dict(基金=p, 公司=o, 新浪分类=t_, 起=s0.replace("/", "-"), 止=e, 任期回报=g) for p, o, t_, s0, e, g in re.findall(r"(?<=\s)(\S+) (\S+基金|\S+) (\S+型) (20\d\d/\d\d/\d\d) *- *(至今|20\d\d/\d\d/\d\d) (-?[\d.]+%|--)", x[x.index("历史业绩"):])])
     for w in who.values(): w["任职记录"] = terms(w["任职记录"], last, lambda n: total if P.bare(n) == P.bare(ab["基金简称"]) else other_fund(n, last))
     for w in who.values():
         for r in w["任职记录"]: r["同期中证偏股型基金指数%"] = (span(IX[COMPARE[1]], r["起"], r.get("算到") or r["止"]) if r["止"] != "至今" or "算到" in r else None) or LACK
@@ -153,8 +153,9 @@ def build(fund, dates, checks):
     bios = []
     for (d, k), r in sorted(rep.items()):
         if r["经理简介"]: bios.append({"报告": f"{d[:4]}{k}", "公布日期": when(d, k), "原文": r["经理简介"]})
-    serving = in_office(bios[-1]["原文"], list(who)) if bios else []; gone = predecessors([(b["报告"], b["原文"]) for b in bios], last)
-    write(2, "基金经理", 现任=who or LACK, 最近一份报告里的简介=bios[-1] if bios else LACK, 最早一份报告里的简介=bios[0] if bios else LACK, 任期回报说明=f"已结束的任期是新浪的数字；至今的由程序用净值算到 {last}，电脑里没有净值的写缺", 变更公告=[{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if r["fbsj"][:10] <= last and re.search("基金经理", r["title"]) and re.search("变更|增聘|离任|解聘|调整|增加", r["title"])], 基金经理持有本基金_万份区间=own or LACK, 离任经理=gone or "手上的报告里没有人离任", 现任经理和别人共同管理的时间=side_by_side([(n, d) for n, d, _ in serving if n], gone, last) or LACK, 离任经理说明=f"取自手上 {bios[0]['报告']} 以来报告里的经理表，更早离任的人不在里面" if bios else LACK, 合计说明="同一只基金的不同份额只算一次，不含本基金；同期指数是价格指数，债券基金和行业基金不适合和它比", 来源=f"新浪，{DAY}；基金报告原文")
+    serving = [(n or sole_name(bios[-1]["原文"]), d, y) for n, d, y in in_office(bios[-1]["原文"], list(who))] if bios else []; changes = [{"公布日期": r["fbsj"][:10], "标题": r["title"]} for r in rows(saved(f"sina/{c}/notices.json")) if r["fbsj"][:10] <= last and re.search("基金经理", r["title"]) and re.search("变更|增聘|离任|解聘|调整|增加", r["title"])]
+    gone = predecessors([(b["报告"], b["原文"]) for b in bios], last)
+    write(2, "基金经理", 现任=who or LACK, 最近一份报告里的简介=bios[-1] if bios else LACK, 最早一份报告里的简介=bios[0] if bios else LACK, 任期回报说明=f"已结束的任期是新浪的数字；至今的由程序用净值算到 {last}，电脑里没有净值的写缺", 变更公告=changes, 基金经理持有本基金_万份区间=own or LACK, 离任经理=gone or "手上的报告里没有人离任", 现任经理和别人共同管理的时间=(side_by_side([(n, d) for n, d, _ in serving if n], gone, last, first_day(bios[0]["报告"]), {x["公布日期"] for x in changes}) if bios else {}) or LACK, 离任经理说明=f"取自手上 {bios[0]['报告']} 以来报告里的经理表，更早离任的人不在里面" if bios else LACK, 合计说明="同一只基金的不同份额只算一次，不含本基金；同期指数是价格指数，债券基金和行业基金不适合和它比", 来源=f"新浪，{DAY}；基金报告原文")
     # 3
     per = {"近1年": "2025-12-22", "近3年": "2023-12-22", "近5年": "2021-12-22"} if not gone else {f"近{n}年": str((pd.Timestamp(last) - pd.DateOffset(years=n) + pd.Timedelta(days=1)).date()) for n in (1, 3, 5)}
     buy = max(list(per.values())[-1], total.index[0]); same = {k: v[v.index <= last] for k, v in common_days({"基金": total, **{k: IX[k] for k in COMPARE}}).items()}      # same purchase days for the fund and the indices

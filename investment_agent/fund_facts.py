@@ -79,15 +79,24 @@ def terms(records, last, series):
 
 
 DAY = r"20\d\d(?:年\d{1,2}月\d{1,2}日|-\d\d-\d\d)"
-JOB = r"本基金|该基金|基金经理|副总|总经理|执行|首席|权益|投资|研究|量化|固定收益|指数|多元|股票|公司|资深|高级|联席|[/（(、]"
+JOB = r"本基金|该基金|基金经理|副总|总经理|总监|执行|首席|权益|投资|研究|量化|固定收益|固收|债券|指数|多元|股票|宏观|策略|行业|资产|公司|资深|高级|联席|[/（(、]"
+
+
+def row_name(t, at):
+    """The name at the head of the table row whose first date stands at `at`, in a text without spaces; None when it cannot be read."""
+    row = re.split(r"。|离任日期|\d", t[:at])[-1]; m = re.match(rf"(?!年)([\u4e00-\u9fff]{{2,4}}?)(?:{JOB})", row); return m and m[1]
+
+
+def sole_name(bio):
+    """The name of the only manager in office, read from the manager table when it is not known from elsewhere."""
+    t = re.sub(r"\s+", "", bio); x = list(re.finditer(f"{DAY}-", t)); return row_name(t, x[0].start()) if len(x) == 1 else None
 
 
 def left(bio):
     """[(name or None, first day, last day)] of the managers who had left, from the manager table of a report. A name that cannot be read is None, never guessed."""
     t = re.sub(r"\s+", "", bio); iso = lambda d: "%s-%02d-%02d" % tuple(map(int, re.findall(r"\d+", d))); out = []
     for m in re.finditer(f"({DAY})({DAY})", t):
-        row = re.split(r"[。；：]|离任日期|\d", t[:m.start()])[-1]; name = re.match(rf"([\u4e00-\u9fff]{{2,4}}?)(?:{JOB})", row)
-        out.append((name and name[1], iso(m[1]), iso(m[2])))
+        out.append((row_name(t, m.start()), iso(m[1]), iso(m[2])))
     return out
 
 
@@ -106,10 +115,30 @@ def predecessors(reports, last):
     return [r for r in out if r["经理"] != "姓名没有读到" or (r["任职日期"], r["离任日期"]) not in known]
 
 
-def side_by_side(serving, gone, last):
-    """For each manager in office, the time shared with others: {name: [{和谁, 从, 到}]}. serving: (name, first day); gone: rows of predecessors()."""
-    others = [(r["经理"], r["任职日期"], r["离任日期"]) for r in gone] + [(n, a, last) for n, a in serving]
-    return {n: [{"和谁": o, "从": max(a, b), "到": e if e < last else f"{last}，仍在共同管理"} for o, b, e in others if o != n and max(a, b) < e] or "没有和别人共同管理过" for n, a in serving}
+def side_by_side(serving, gone, last, since, changes=()):
+    """For each manager in office, the time shared with others, and the part of the time in office that the reports at hand do not cover.
+    serving: (name, first day); gone: rows of predecessors(); since: first day covered by the reports; changes: days of notices about managers."""
+    others = [(r["经理"], r["任职日期"], r["离任日期"]) for r in gone] + [(n, a, last) for n, a in serving]; out = {}
+    for n, a in serving:
+        x = [{"和谁": o, "从": max(a, b), "到": e if e < last else f"{last}，仍在共同管理"} for o, b, e in others if o != n and max(a, b) < e]; out[n] = {"共同管理": x or "没有"}
+        if a < since:
+            seen = [d for d in sorted(changes) if a < d < since]; out[n] |= {"共同管理": x or "手上的报告里没有", "没查到": f"{a} 到 {since} 的报告不在手上，这段时间和谁共同管理没有查到" + (f"；其间有基金经理变更公告：{'、'.join(seen)}" if seen else "")}
+    return out
+
+
+def first_day(title):
+    """First day that a report covers: 2024Q3 -> 2024-07-01."""
+    return title[:4] + {"Q2": "-04-01", "Q3": "-07-01", "Q4": "-10-01"}.get(title[4:], "-01-01")
+
+
+def distinct(passages):
+    """[(reports, text)], newest first, from {report: text}. A passage that only repeats a newer one with an earlier end date is not given twice; one about another stretch of time is."""
+    date = r"20\d\d年\d{1,2}月\d{1,2}日"; key = lambda s: re.sub(date, "日期", s); days = lambda s: [tuple(map(int, re.findall(r"\d+", d))) for d in re.findall(date, s)]; out = []
+    for title in sorted(passages, reverse=True):
+        s = passages[title]; same = next((x for x in out if key(x[1]) == key(s) and (days(x[1]) == days(s) or days(x[1])[:-1] == days(s)[:-1] and len(days(s)) > 1 and days(x[1])[-1] >= days(s)[-1])), None)
+        if same: same[0].append(title)
+        else: out.append(([title], s))
+    return out
 
 
 def tally(records, own, bare):
