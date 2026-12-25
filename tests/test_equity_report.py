@@ -100,7 +100,7 @@ def test_one_of_two_warnings_taken_away_is_listed():
 
 
 def test_red_flags_come_from_the_program_except_the_sixth(tmp_path, monkeypatch):
-    changed = dict(status="有", evidence="改后", source="持仓"); meta, _, found, _ = go(tmp_path, monkeypatch, flags=FLAGS | {"R4": {"结果": "有", "依据": "", "出处": ""}}, s6_write=[dict(rating="值得考虑")], sreview=[dict(rating="值得考虑", contract=changed)])
+    changed = dict(status="有", evidence="改后", source="持仓"); meta, _, found, out = go(tmp_path, monkeypatch, flags=FLAGS | {"R4": {"结果": "有", "依据": "", "出处": ""}}, s6_write=[dict(rating="值得考虑")], sreview=[dict(rating="值得考虑", contract=changed | {"source": "〔持仓〕"})]); assert "| 改后 | 持仓 |" in (out / "report_basic.md").read_text()
     f = {x["id"]: x for x in meta["report"]["red_flags"]}; assert list(f) == NUMBERS and f["R3"]["status"] == "没查到" and f["R4"]["status"] == "有" and f["R6"] == dict(id="R6", **changed) and f["R7"]["evidence"] == "依据R7"
     assert found["档位超过红旗上限"] and meta["first_report"]["red_flags"][5]["status"] == "没有"
 

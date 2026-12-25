@@ -168,7 +168,7 @@ def tidy_flags(p):
 
 def assemble(p, chapters, e):
     """The whole report. The program's red flags are taken as they are."""
-    by_code = {"R3": NOT_LOOKED, **tidy_flags(p), "R6": {"结果": e.contract.status, "依据": e.contract.evidence, "出处": e.contract.source}}
+    by_code = {"R3": NOT_LOOKED, **tidy_flags(p), "R6": {"结果": e.contract.status, "依据": e.contract.evidence, "出处": e.contract.source.strip("〔〕 ")}}
     return dict(summary=e.summary, **{f"chapter{i}": t for i, t in enumerate(chapters, 1)}, red_flags=[dict(id=k, status=by_code[k]["结果"], evidence=by_code[k]["依据"], source=by_code[k]["出处"]) for k in IDS], conclusion=e.conclusion, rating=e.rating, main_reasons=e.main_reasons)
 
 
