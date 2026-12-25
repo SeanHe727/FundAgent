@@ -3,7 +3,7 @@ import copy, importlib.util, pathlib, re
 
 import pytest
 
-from investment_agent.fund_sheet import PARTS, biographies, fees, fund_sheet, months_before, rank, share_change, sources, turns
+from investment_agent.fund_sheet import PARTS, Sheet, biographies, fees, fund_sheet, months_before, rank, share_change, sources, turns
 
 SOURCES = set("基金档案 基金经理 业绩和风险 持仓 持有的公司 规模和持有人 同类和大盘背景 程序估算 程序计算 基金公告标题 基金报告 基金年度报告".split()); LACK = "缺"; AVG = "中证偏股型基金指数 930950"
 FEE = "管理费 托管费 销售服务费 1.20% 0.20% -- 申购费 申购-前端 申购-后端 0 100 500万 -- 1.50% 0.80% 1000元 -- 赎回费 0<=X<7天 1.50% 7<=X<365天 0.50% 1<=X<2年 0.30% 2<=X年 0.00%"
@@ -59,13 +59,32 @@ def test_worked_out_numbers(made):
     p = made[0]; assert "本基金 32.0%，偏股基金指数 -5.5%" in p["二"]                          # 1.1 × 1.2 and 1.05 × 0.9
     assert "比偏股基金指数低 2.5 个百分点" in p["二"] and "|上半年" not in p["一"] and "|2030 年上半年|跨前任和现任|60.0|10.0|1.00|2.00|" in p["一"]      # 12.52 − 10.06; 6 months ÷ 0.6
     assert "2030-06-30 10.0，2030-09-30 9.1" in p["二"]                                        # 1.10 ÷ 1.00, then (1.10 + 0.10 paid out) ÷ 1.10
-    assert "历时 9 天；到 2030-12-20 还没有恢复，仍比高点低 3.3%" in p["三"] and "份额变化 -50.0%" in p["四"] and "1.23 亿元" in p["六"]
+    assert "历时 9 天；到 2030-12-20 还没有恢复，仍比自己 2030-05-01 的高点低 3.3%" in p["三"] and "份额变化 -50.0%" in p["四"] and "1.23 亿元" in p["六"]
 
 
 def test_who_managed_the_fund(made):
-    p = made[0]; assert "2030-07-01 起和李二共同管理，到现在" in p["开头"] and "王三 2028-01-01 到 2030-02-03。2028-01-01 以前是谁，资料没有写" in p["开头"] and "前任时期，王三，2028 到 2029 年" in p["二"] and "|2030 到 12-20|王三、张一、李二|" in p["二"]
+    p = made[0]; assert "2030-07-01 起和李二共同管理，到现在" in p["开头"] and "王三 2028-01-01 到 2030-02-03。2028-01-01 以前是谁，资料没有写" in p["开头"] and "前任时期，王三，2028 到 2029 年" in p["二"] and "|2030 到 12-20|王三（到 2030-02-03）、张一（2030-01-31 起）、李二（2030-07-01 起）|" in p["二"]
     assert "李二管过的其他基金，没有已结束的" in p["四"] and "没有一段更高" in p["四"]
 
+
+
+def test_a_manager_has_dates_only_when_not_there_the_whole_time():
+    b, f, g = fund(); w = Sheet(b, f, g).who
+    assert w("2030-07-01", "2030-12-20") == "张一、李二" and w("2030-06-25", "2030-12-20") == "张一、李二"                 # six days are not counted
+    assert w("2030-05-01", "2030-12-20") == "张一、李二（2030-07-01 起）" and w("2028-06-01", "2030-01-10") == "王三" and w("2029-12-31", "2030-06-30") == "王三（到 2030-02-03）、张一（2030-01-31 起）"
+    b[2]["离任经理"].append({"经理": "李二", "任职日期": "2029-01-01", "离任日期": "2029-06-30"}); assert w("2028-06-01", "2030-12-20", dates=False) == "王三、张一、李二"
+    assert Sheet(b, f, g).who("2028-06-01", "2030-12-20") == "王三（到 2030-02-03）、李二（2029-01-01 到 2029-06-30；2030-07-01 起）、张一（2030-01-31 起）"
+
+
+def test_the_size_stands_beside_the_warning_line(made):
+    assert "最近一个季末 2030-09-30 是 3.00 亿元，高于这条线 2.50 亿元。2030-03-31 以来的 3 个季末里，没有一个低于这条线" in made[0]["四"]
+    b, f, g = fund(); b[7]["全基金净资产（元）"] = {"2030-03-31": 4.5e7, "2030-06-30": 5.2e7, "2030-09-30": 4.9e7}
+    assert "是 0.49 亿元，低于这条线 0.01 亿元。2030-03-31 以来的 3 个季末里，低于这条线的有 2 个：2030-03-31 0.45 亿元、2030-09-30 0.49 亿元" in fund_sheet(b, f, g)[0]["四"]
+
+
+def test_a_change_of_benchmark_says_whose_time_it_was():
+    b, f, g = fund(); b[1]["基准变更公告"] = [{"公布日期": "2029-06-01", "标题": "变更"}, {"公布日期": "2030-06-01", "标题": "再变更"}]
+    assert "2029-06-01《变更》（现任经理上任之前）；2030-06-01《再变更》（现任经理上任之后）" in fund_sheet(b, f, g)[0]["二"]
 
 def test_an_industry_without_data_is_named(made): assert "有资料的几个大行业" in made[0]["三"] and "电子（占净值 9.0%）也在最大的三个行业里" in made[0]["三"]
 
@@ -106,13 +125,13 @@ def test_parts_are_frozen_and_older_versions_have_none(tmp_path, monkeypatch, ma
 def test_each_chapter_opens_with_whole_sentences(made):
     p = made[0]; first = lambda k: p[k].split("### ")[1]
     assert "从 18.0% 变为 18.5%。两季都在前十大的有 3 家，股数减少 1 家、没变 1 家、不确定 1 家；另有 1 家新进前十大" in first("一") and "市盈率位置低于 50 的 0 家、50 以上的 1 家" in first("一")
-    assert "近1年（王三、张一、李二管理）：本基金收益 10.1%，偏股基金指数 12.5%，本基金低 2.5 个百分点；另外 30 只最像的基金中位数 1.3%，本基金在里面的名次是 3/31 接近最好。这组基金和本基金的相似程度是 0.70 到 0.80" in first("二") and "没有和最像的基金比" in first("二") and "参考价值低" not in first("二")
+    assert "近1年，经理是王三（到 2030-02-03）、张一（2030-01-31 起）、李二（2030-07-01 起）：本基金收益 10.1%，偏股基金指数 12.5%，本基金低 2.5 个百分点；另外 30 只最像的基金中位数 1.3%，本基金在里面的名次是 3/31 接近最好。这组基金和本基金的相似程度是 0.70 到 0.80" in first("二") and "没有和最像的基金比" in first("二") and "参考价值低" not in first("二")
     assert "张一任期（2030-01-31 起）：本基金最大回撤 -10.6%，偏股基金指数 -8.0%" in first("三") and "先看这几条" not in p["五"] and "连本基金" not in p["二"]
 
 
 def test_the_holding_result_stands_beside_the_index():
     b, f, g = fund(); one = b[3]["持有满一定时间的结果"]["持有一年"]; one["基金"]["亏钱的买入日占比%"] = 60.04; one[AVG] = {**one["基金"], "亏钱的买入日占比%": 48.55}
-    assert "管理）：本基金有 60.0% 的买入日亏钱，同样的买入日换成偏股基金指数是 48.6%，本基金高 11.5 个百分点" in fund_sheet(b, f, g)[0]["三"]
+    assert "李二（2030-07-01 起）：本基金有 60.0% 的买入日亏钱，同样的买入日换成偏股基金指数是 48.6%，本基金高 11.5 个百分点" in fund_sheet(b, f, g)[0]["三"]
     one["基金"]["亏钱时的平均收益%"] = -13.73; assert "亏钱（亏钱时平均收益 -13.7%），同样" in fund_sheet(b, f, g)[0]["三"]
 
 
