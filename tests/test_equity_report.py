@@ -1,4 +1,4 @@
-"""The report flow from a saved input to a checked report, with a made-up fund and a pretended model answer. No data, no network."""
+"""The report flow from a fund sheet to a checked report, chapter by chapter, with a made-up fund and pretended model answers. No data, no network."""
 import asyncio, importlib.util, json, pathlib, sys
 
 import httpx2 as httpx
@@ -11,50 +11,106 @@ def load(name):
     spec = importlib.util.spec_from_file_location(f"equity_{name}", HERE / f"{name}.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
-W, C = load("write"), load("check")
-FLAGS = {"R4": {"结果": "没有", "依据": "", "出处": ""}}
-BLOCKS = {1: ("基金档案", {"名称": "测试基金"}), 3: ("业绩和风险", {"近1年%": -20.15, "截止": "2026-12-21"})}
-P = dict(code="000000", name="测试基金", day="2026-12-21", flags=FLAGS, changes=[], text="分析日期：2026-12-21\n基金：测试基金（000000）\n\n以下是 2 块资料。\n" + "\n".join(f"\n【{n} {t}】\n{json.dumps(b, ensure_ascii=False)}" for n, (t, b) in BLOCKS.items()))
+W, C = load("write"), load("check"); NUMBERS = [f"R{i}" for i in range(1, 13)]
+FLAGS = {k: {"结果": "没有", "依据": f"依据{k}", "出处": "基金公告标题"} for k in NUMBERS if k not in ("R3", "R6")}
+PARTS = {"开头": "- 基金：测试基金（000000）。分析日期 2026-12-21〔基金档案〕\n- 现任经理：某某女士，2024-12-31 开始〔基金经理〕", "一": "前十大合计占净值 59.4%〔持仓〕", "二": "近1年 -20.2%，截止 2026-12-21〔业绩和风险〕\n连本基金共 31 只，相似程度 0.78 到 0.87〔同类和大盘背景〕", "三": "最大回撤 -60.2%〔业绩和风险〕", "四": "规模 3.74 亿元〔规模和持有人〕", "五": "管理费 1.20%〔基金档案〕", "六": "单个持有人占 20% 以上：没有〔基金报告〕"}
+P = dict(code="000000", name="测试基金", day="2026-12-21", flags=FLAGS, changes=[], parts=PARTS, text="\n\n".join(PARTS.values()))
+FALL = "近一年跌了 20.2%〔业绩和风险，2026-12-21〕。相似程度 0.78 到 0.87〔同类和大盘背景〕。"
+SAME = "没有问题的一句。"
+ENDING = dict(summary=SAME, conclusion="结论一句。", rating="观察", main_reasons=["做法一致", "费用不高"], contract=dict(status="没有", evidence="行业不限", source="基金档案"))
 
 
-def answer(**change):
-    same = "没有资料。"
-    return dict(summary=same, chapter1=same, chapter2="近一年跌了 20.15%〔3 业绩和风险，2026-12-21〕。", chapter3=same, chapter4=same, chapter5=same, red_flags=[dict(id=f"R{i}", status="没有", evidence="无", source="无") for i in range(1, 13)], conclusion=same, rating="值得考虑", main_reasons=["做法一致"]) | change
+def fix(original, revised): return dict(original=original, revised=revised, evidence="资料原数字", kind="数字")
 
 
-def fix(original, revised, part="二、业绩怎么样"): return dict(part=part, original=original, revised=revised, evidence="资料原数字", kind="数字")
-
-
-def go(tmp_path, monkeypatch, flags=FLAGS, checks=({},), **change):
-    """checks: what the second pass answers, call by call; None for an answer that cannot be read."""
-    monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []
+def go(tmp_path, monkeypatch, flags=FLAGS, **change):
+    """change: the answers of a step in order, by its name with an s in front (s2_write=[...]); None for an answer that cannot be read, a number for an HTTP error."""
+    monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []; queue = {k[1:]: list(v) for k, v in change.items()}
 
     def reply(request):
-        sent.append(json.loads(request.content)); n = len(sent) - 2; body = answer(**change) if n < 0 else checks[n] if checks[n] is None else dict(corrections=[], red_flags=[], rating=change.get("rating", "值得考虑"), rating_reason="证据没有变") | checks[n]
-        return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason="stop", message=dict(role="assistant", content="坏的回答" if body is None else json.dumps(body, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
-    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key")); return meta, sent, C.check("000000"), tmp_path / "000000"
+        body = json.loads(request.content); text = "".join(m["content"] for m in body["messages"] if m["role"] == "user"); check = "现在只核对" in text
+        i = 6 if "摘要、结论、档位" in text.split("资料到这里结束。")[1][:40] else next(n for n, t in enumerate("一二三四五", 1) if f"第{t}章" in text.split("资料到这里结束。")[1]); name = f"{i}_{'check' if check else 'write'}"; sent.append((name, body))
+        usual = (dict(corrections=[]) | (dict(rating="观察", rating_reason="证据没有变", contract=None) if i == 6 else {})) if check else ENDING if i == 6 else dict(text=FALL if i == 2 else SAME)
+        x = queue[name].pop(0) if queue.get(name) else {}
+        if isinstance(x, int): return httpx.Response(x, json={})
+        return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason="stop", message=dict(role="assistant", content="坏的回答" if x is None else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
+    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key")); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
 
 
-def test_new_skill_reaches_the_model_and_is_saved(tmp_path, monkeypatch):
-    meta, sent, found, out = go(tmp_path, monkeypatch); asked = json.dumps(sent[0]["messages"], ensure_ascii=False); skill = (out / "skill.txt").read_text()
-    assert meta["status"] == "ok" and len(sent) == 2 and skill.count("【文件：") == 7 and skill.index("SKILL.md") < skill.index("01-holdings.md") < skill.index("06-red-flags.md")
-    assert all(x in asked for x in ("五个问题要连起来看", "从持有人的角度看亏损", "单个持有人占 20% 以上"))
+ORDER = [f"{i}_{k}" for i in range(1, 7) for k in ("write", "check")]
+said = lambda body: "".join(m["content"] for m in body["messages"])
+
+
+def test_each_chapter_gets_its_own_part_and_its_own_page_of_the_skill(tmp_path, monkeypatch):
+    meta, sent, found, out = go(tmp_path, monkeypatch); asked = dict((n, said(b)) for n, b in sent)
+    assert [n for n, _ in sent] == ORDER and meta["status"] == "ok" and meta["checked"]
+    for i, part in enumerate("一二三四五"):
+        for step in ("write", "check"):
+            t = asked[f"{i + 1}_{step}"]; assert PARTS["开头"] in t and PARTS[part] in t and not any(PARTS[x] in t for x in "一二三四五六" if x != part)
+            assert t.count("【文件：") == (2 if step == "write" else 3) and f"【文件：{W.REFERENCES[i]}】" in t and "五个问题要连起来看" in t and ("拿资料逐句核对报告" in t) == (step == "check")
+    assert PARTS["六"] in asked["6_write"] and PARTS["二"] not in asked["6_write"] and FALL in asked["6_write"] and "单个持有人占 20% 以上" in asked["6_write"]
+    assert "\\u" not in asked["1_write"] and "已经写好并核对过的几章" not in asked["1_write"] and FALL in asked["3_write"]
     page = (out / "report_annotated.md").read_text(); order = [page.index(f"## {t}") for t in ("摘要", *W.CHAPTERS, "结论", "红旗检查", "档位的主要原因")]; assert order == sorted(order)
-    assert not found["数字问题"] and not found["引用问题"] and not found["空的部分"] and found["红旗齐全"] and not found["档位超过红旗上限"]
+    assert not found["数字问题"] and not found["引用问题"] and not found["空的部分"] and found["红旗齐全"] and not found["档位超过红旗上限"] and not found["和程序查的红旗不同"]
+
+
+def test_the_task_comes_after_the_material(tmp_path, monkeypatch):
+    _, sent, _, _ = go(tmp_path, monkeypatch); t = dict((n, b["messages"][-1]["content"]) for n, b in sent)
+    assert t["2_write"].index(PARTS["二"]) < t["2_write"].index("现在只写第二章") and t["2_check"].index("现在只核对") < t["2_check"].index(FALL)
+
+
+def test_a_corrected_chapter_is_what_later_steps_read(tmp_path, monkeypatch):
+    meta, sent, found, out = go(tmp_path, monkeypatch, s2_write=[dict(text="近一年涨了 20.2%〔业绩和风险〕。另一句。")], s2_check=[dict(corrections=[fix("近一年涨了 20.2%", "近一年跌了 20.2%")])])
+    later = "".join(said(b) for n, b in sent if n[0] > "2"); assert "近一年跌了 20.2%" in later and "近一年涨了 20.2%" not in later and meta["corrections"]["2_check"] == 1
+    assert meta["report"]["chapter2"] == "近一年跌了 20.2%〔业绩和风险〕。另一句。" and "近一年涨了 20.2%" in (out / "report_first.md").read_text() and not found["数字问题"] and "没有经过" not in (out / "report_annotated.md").read_text()
+
+
+def test_what_the_program_noticed_reaches_the_check_of_that_chapter(tmp_path, monkeypatch):
+    meta, sent, found, _ = go(tmp_path, monkeypatch, s2_write=[dict(text="R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = dict((n, said(b)) for n, b in sent)
+    noticed = meta["reminders"][W.CHAPTERS[1]]; assert len(noticed) == 5 and "红旗编号" in noticed[0] and "称呼" in noticed[1] and "0.78 到 0.87" in noticed[2] and "20.2" in noticed[3] and "77.7" in noticed[4]
+    assert all(x in t["2_check"] for x in noticed) and "程序先查到的几处：" not in t["1_check"] and [x["数字"] for x in found["数字问题"]] == ["20.2", "77.7"]
+
+
+def test_red_flags_come_from_the_program_except_the_sixth(tmp_path, monkeypatch):
+    changed = dict(status="有", evidence="改后", source="持仓"); meta, _, found, _ = go(tmp_path, monkeypatch, flags=FLAGS | {"R4": {"结果": "有", "依据": "", "出处": ""}}, s6_write=[dict(rating="值得考虑")], s6_check=[dict(rating="值得考虑", contract=changed)])
+    f = {x["id"]: x for x in meta["report"]["red_flags"]}; assert list(f) == NUMBERS and f["R3"]["status"] == "没查到" and f["R4"]["status"] == "有" and f["R6"] == dict(id="R6", **changed) and f["R7"]["evidence"] == "依据R7"
+    assert found["档位超过红旗上限"] and meta["first_report"]["red_flags"][5]["status"] == "没有"
+
+
+def test_the_ending_is_corrected_too(tmp_path, monkeypatch):
+    meta, _, _, _ = go(tmp_path, monkeypatch, s6_check=[dict(corrections=[fix("做法一致", ""), fix("结论一句。", "改后。")], rating="不建议")]); r = meta["report"]
+    assert r["main_reasons"] == ["费用不高"] and r["conclusion"] == "改后。" and r["rating"] == "不建议" and meta["first_rating"] == "观察"
+
+
+def test_a_sentence_that_is_not_in_the_chapter_is_asked_for_once_more(tmp_path, monkeypatch):
+    bad, good = dict(corrections=[fix("没有这一句", "改后")]), dict(corrections=[fix(SAME, "改后")])
+    meta, sent, _, _ = go(tmp_path, monkeypatch, s1_check=[bad, good]); again = [b for n, b in sent if n == "1_check"]
+    assert len(sent) == 13 and len(again) == 2 and "没有这一句" in json.dumps(again[1]["messages"][-1], ensure_ascii=False) and meta["report"]["chapter1"] == "改后" and not meta["not_applied"]
+
+
+def test_a_correction_that_never_fits_is_shown(tmp_path, monkeypatch):
+    bad = dict(corrections=[fix("没有这一句", "改后"), fix(SAME, "改后")]); meta, _, _, out = go(tmp_path, monkeypatch, s1_check=[bad, bad])
+    assert [x["original"] for x in meta["not_applied"]] == ["没有这一句"] and meta["report"]["chapter1"] == "改后" and "有 1 处没能放进报告" in (out / "report_annotated.md").read_text()
+
+
+def test_a_failed_check_keeps_the_chapter_and_says_so(tmp_path, monkeypatch):
+    meta, sent, _, out = go(tmp_path, monkeypatch, s2_check=[None, None])
+    assert len(sent) == 13 and meta["status"] == "ok" and meta["unchecked"] == [W.CHAPTERS[1]] and f"{W.CHAPTERS[1]}没有经过第二遍核对" in (out / "report_annotated.md").read_text()
+
+
+def test_a_run_that_stopped_goes_on_without_paying_twice(tmp_path, monkeypatch):
+    meta, sent, _, out = go(tmp_path, monkeypatch, s3_write=[402]); assert meta["status"] == "failed" and [n for n, _ in sent] == ORDER[:5] and not (out / "result.json").exists()
+    meta, sent, _, _ = go(tmp_path, monkeypatch); assert meta["status"] == "ok" and [n for n, _ in sent] == ORDER[4:] and len(meta["calls"]) == 13
+    with pytest.raises(AssertionError): go(tmp_path, monkeypatch)
+
+
+def test_a_sentence_that_stands_twice_is_left_alone():
+    new, left = W.correct({"a": "同一句。同一句。", "b": "另一句。"}, W.ChapterCheck(corrections=[fix("同一句。", "改"), fix("另一句。", "")]).corrections); assert new == {"a": "同一句。同一句。", "b": ""} and len(left) == 1
 
 
 def test_wrong_sign_and_missing_block_are_found(tmp_path, monkeypatch):
-    _, _, found, _ = go(tmp_path, monkeypatch, chapter2="近一年涨了 20.15%〔3 业绩和风险，2026-12-21〕。", chapter4="经理看好科技〔6 经理原话，2026Q3〕。")
-    assert [x["种类"] for x in found["数字问题"]] == ["正负号不对"] and "没有这个资料块" in [x["问题"] for x in found["引用问题"]]
-
-
-def test_denying_a_flag_found_by_code_does_not_lift_the_limit(tmp_path, monkeypatch):
-    _, _, found, _ = go(tmp_path, monkeypatch, flags={"R4": {"结果": "有", "依据": "", "出处": ""}})
-    assert found["档位超过红旗上限"] and found["和程序查的红旗不同"] == {"R4": ("有", "没有")}
-
-
-@pytest.mark.parametrize("part", ["conclusion", "chapter5"])
-def test_empty_part_is_found(tmp_path, monkeypatch, part): assert go(tmp_path, monkeypatch, **{part: ""})[2]["空的部分"] == [part]
+    _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[dict(text="近一年涨了 20.2%〔业绩和风险，2026-12-21〕。经理看好科技〔经理原话，2025年三季报〕。")])
+    assert [x["数字"] for x in found["数字问题"]] == ["20.2"] and [x["问题"] for x in found["引用问题"]] == ["没有这个资料块", "资料里没有 2025年三季"]
 
 
 def test_frozen_data_cannot_be_changed_or_replaced(tmp_path, monkeypatch):
@@ -67,7 +123,7 @@ def test_frozen_data_cannot_be_changed_or_replaced(tmp_path, monkeypatch):
 
 def test_nothing_is_sent_beyond_the_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(W, "OUT", tmp_path); sent = []
-    with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 0.7, transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
+    with pytest.raises(SystemExit): asyncio.run(W.main([P, P], 1.5 * W.STEPS * W.CALLS * W.worst_call(), transport=httpx.MockTransport(lambda r: sent.append(r)), key="not-a-real-key"))
     assert not sent
 
 
@@ -77,56 +133,6 @@ def test_page_footer_is_taken_out_of_a_sentence():
     assert R.clean("\n".join(["本基金未发生", page(1), "这种情形。", page(2), "另一句。", page(3)])) == "本基金未发生\n这种情形。\n另一句。"
 
 
-def test_report_names_in_chinese_are_found_in_the_block():
-    label, forms = C.periods("2026年三季报")[0]; assert "2026年三季报" in forms and "2026Q3" in forms and "2025年年报" in C.periods("2025年年报")[0][1]
-
-
 def test_the_model_can_be_changed(tmp_path, monkeypatch):
-    dear = W.worst_call(); monkeypatch.setattr(W, "MODEL", "deepseek-flash"); meta, sent, _, _ = go(tmp_path, monkeypatch)
-    assert sent[0]["model"] == meta["model"] == "deepseek-flash" and sent[0]["thinking"] == {"type": "enabled"} and sent[0]["reasoning_effort"] == "high" and all(64_000 in s.values() for s in sent) and W.worst_call() < dear / 2
-
-
-def test_second_pass_reads_the_same_input_and_the_first_report(tmp_path, monkeypatch):
-    meta, sent, _, out = go(tmp_path, monkeypatch); first, second = (json.dumps(s["messages"], ensure_ascii=False) for s in sent); data = json.dumps(P["text"], ensure_ascii=False)[1:-1]
-    assert data in first and data in second and "近一年跌了 20.15%〔" in second and "拿资料逐句核对报告" in second and "拿资料逐句核对报告" not in first
-    assert meta["checked"] and meta["calls"] == {"write": 1, "check": 1} and meta["report"] == meta["first_report"] and (out / "report_first.md").read_text() == (out / "report_annotated.md").read_text()
-
-
-def test_corrections_are_put_in_and_the_first_version_is_kept(tmp_path, monkeypatch):
-    flag = dict(id="R6", status="有", evidence="改后", source="4 持仓")
-    meta, _, found, out = go(tmp_path, monkeypatch, chapter2="近一年涨了 20.15%〔3 业绩和风险，2026-12-21〕。另一句。", checks=[dict(corrections=[fix("近一年涨了 20.15%", "近一年跌了 20.15%"), fix("做法一致", "", "档位的主要原因"), fix("没有资料。", "补充。", "结论")], red_flags=[flag], rating="观察")])
-    assert not found["数字问题"] and meta["report"]["chapter2"].endswith("〕。另一句。") and meta["report"]["conclusion"] == "补充。" and meta["report"]["summary"] == "没有资料。" and meta["report"]["main_reasons"] == []
-    assert meta["report"]["rating"] == "观察" and meta["first_rating"] == "值得考虑" and meta["report"]["red_flags"][5] == flag and "涨了 20.15%" in (out / "report_first.md").read_text() and "没有经过" not in (out / "report_annotated.md").read_text()
-
-
-def test_a_sentence_that_is_not_in_the_report_is_asked_for_once_more(tmp_path, monkeypatch):
-    bad, good = dict(corrections=[fix("近一年下跌 20.15%", "改后")]), dict(corrections=[fix("近一年跌了 20.15%", "改后")])
-    meta, sent, _, _ = go(tmp_path, monkeypatch, checks=[bad, good]); assert len(sent) == 3 and "近一年下跌 20.15%" in json.dumps(sent[2]["messages"][-1], ensure_ascii=False) and meta["report"]["chapter2"].startswith("改后") and not meta["not_applied"]
-
-
-def test_a_correction_that_never_fits_is_shown(tmp_path, monkeypatch):
-    bad = dict(corrections=[fix("没有这一句", "改后"), fix("近一年跌了 20.15%", "改后")]); meta, sent, _, out = go(tmp_path, monkeypatch, checks=[bad, bad])
-    assert len(sent) == 3 and [x["original"] for x in meta["not_applied"]] == ["没有这一句"] and meta["report"]["chapter2"].startswith("改后") and "有 1 处没能放进报告" in (out / "report_annotated.md").read_text()
-
-
-def test_a_failed_check_keeps_the_first_version_and_says_so(tmp_path, monkeypatch):
-    meta, sent, _, out = go(tmp_path, monkeypatch, checks=[None, None])
-    assert len(sent) == 3 and meta["status"] == "ok" and not meta["checked"] and meta["report"] == meta["first_report"] and "没有经过第二遍核对" in (out / "report_annotated.md").read_text()
-
-
-def test_a_sentence_that_stands_twice_is_left_alone():
-    r = W.Report(**answer(chapter1="同一句。同一句。")); new, left = W.correct(r, W.Check(corrections=[fix("同一句。", "改", "一、它持有什么")], red_flags=[], rating="观察", rating_reason=""))
-    assert new.chapter1 == r.chapter1 and len(left) == 1 and r.rating == "值得考虑"
-
-
-ALIKE = '"称呼":"女士","同类比较":{"和最像的基金比":{"近1年":{"时间段":"x","相似度":"0.94 到 0.97","共几只":31},"近3年":"没有做"},"和全部主动股票基金比":{"近1年":{"共几只":3000}}}'
-
-
-def test_program_notices_codes_wrong_title_and_peers_without_likeness():
-    r = W.Report(**answer(chapter3="R4 说规模太小，其他基金和他们没有。", chapter4="他管理两年。", conclusion="R12A 不算。")); x = W.reminders(r, ALIKE); assert len(x) == 3 and x[0].endswith("：三、承担了什么风险") and x[1].endswith("：四、谁在管理") and "近1年 0.94 到 0.97" in x[2]
-    assert W.reminders(W.Report(**answer(chapter2="相似度在 0.94 以上。", chapter4="她管理两年，其他基金没有。")), ALIKE) == [] and W.reminders(W.Report(**answer(chapter4="他管理两年。")), '"称呼":"女士","称呼":"先生"') == []
-
-
-def test_what_the_program_noticed_reaches_only_the_second_pass(tmp_path, monkeypatch):
-    meta, sent, _, _ = go(tmp_path, monkeypatch, chapter4="R4 说规模太小。", checks=[dict(corrections=[fix("R4 说规模太小。", "规模太小。", "四、谁在管理")])]); first, second = (json.dumps(s["messages"], ensure_ascii=False) for s in sent)
-    assert "程序先查到的几处：" in second and "程序先查到的几处：" not in first and len(meta["reminders"][0]) == 1 and meta["reminders"][1] == []
+    cheap = W.worst_call(); monkeypatch.setattr(W, "MODEL", "deepseek-v4-pro"); meta, sent, _, _ = go(tmp_path, monkeypatch); first = sent[0][1]
+    assert first["model"] == meta["model"] == "deepseek-v4-pro" and first["thinking"] == {"type": "enabled"} and first["reasoning_effort"] == "high" and all(32_000 in b.values() for _, b in sent) and W.worst_call() > 2 * cheap
