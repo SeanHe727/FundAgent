@@ -15,7 +15,8 @@ from investment_agent.model_client import BASE_URL, PRICES, SETTINGS, cost, deep
 from pydantic import BaseModel, Field
 
 MODEL, OUT, CALLS = "deepseek-v4-pro", ROOT / "data/equity/runs", 2      # calls allowed in each pass
-worst_call = lambda: 2 * (140_000 * PRICES[MODEL][1] + SETTINGS["max_tokens"] * PRICES[MODEL][2]) / 1e6      # dollars for one call at the peak price: a longer input than any so far and the longest answer allowed
+SETTING = {**SETTINGS, "max_tokens": 64_000, "timeout": 1800}      # thinking counts as output: with 32,000 some checks ended before a word of the answer was written
+worst_call = lambda: 2 * (140_000 * PRICES[MODEL][1] + SETTING["max_tokens"] * PRICES[MODEL][2]) / 1e6      # dollars for one call at the peak price: a longer input than any so far and the longest answer allowed
 RUNS = OUT; SKILL = ROOT / "skills/fund_analyst"
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
 IDS = tuple(f"R{i}" for i in range(1, 13)); CITED = "Markdown 正文，带〔资料块，日期〕引用"
@@ -120,9 +121,9 @@ async def write(p, transport=None, key=None):
         calls.append(dict(step=now, at=t.isoformat(), status=response.status_code, body=body, finish=body["choices"][0]["finish_reason"] if ok else None, cost_usd=cost(MODEL, body["usage"], t) if ok else 0)); save("calls.json", calls)
 
     started = time.monotonic()
-    async with httpx.AsyncClient(transport=transport, event_hooks={"request": [count], "response": [keep]}, timeout=900) as http:
+    async with httpx.AsyncClient(transport=transport, event_hooks={"request": [count], "response": [keep]}, timeout=1800) as http:
         client = AsyncOpenAI(api_key=key or deepseek_api_key().get_secret_value(), base_url=BASE_URL, http_client=http, max_retries=0)
-        agent = lambda kind, text, retries: Agent(OpenAIChatModel(MODEL, provider=DeepSeekProvider(openai_client=client)), output_type=PromptedOutput(kind), instructions=text, model_settings={**SETTINGS, "timeout": 900}, retries=retries)
+        agent = lambda kind, text, retries: Agent(OpenAIChatModel(MODEL, provider=DeepSeekProvider(openai_client=client)), output_type=PromptedOutput(kind), instructions=text, model_settings=SETTING, retries=retries)
 
         async def ask(agent, text):
             while sent[now] < CALLS:
@@ -143,7 +144,7 @@ async def write(p, transport=None, key=None):
             check = await ask(checker, f"{p['text']}\n\n以下是需要核对的报告。\n\n{as_text(first)}\n" + ("\n程序先查到的几处：\n" + "\n".join(f"- {x}" for x in noticed) + "\n" if noticed else "")) or last.get("check")
             if check: report, left = correct(first, check)
     dump = lambda x: x and x.model_dump()
-    meta = dict(status="ok" if report else "failed", checked=check is not None, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), check_sha256=hashlib.sha256(rules.encode()).hexdigest(), model_settings=SETTINGS, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent, errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first and first.rating, corrections=len(check.corrections) if check else None, not_applied=[dump(x) for x in left], reminders=[reminders(x, p["text"]) if x else None for x in (first, report)], report=dump(report), first_report=dump(first), check=dump(check))
+    meta = dict(status="ok" if report else "failed", checked=check is not None, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=hashlib.sha256(skill.encode()).hexdigest(), check_sha256=hashlib.sha256(rules.encode()).hexdigest(), model_settings=SETTING, input_chars=len(p["text"]), input_changes=p["changes"], calls=sent, errors=errors, finish=[c["finish"] for c in calls], tokens=[c["body"].get("usage") for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - started, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first and first.rating, corrections=len(check.corrections) if check else None, not_applied=[dump(x) for x in left], reminders=[reminders(x, p["text"]) if x else None for x in (first, report)], report=dump(report), first_report=dump(first), check=dump(check))
     save("result.json", meta)
     if report:
         note = "这份报告没有经过第二遍核对。" if not check else f"第二遍核对提出的修改里，有 {len(left)} 处没能放进报告，见 result.json。" if left else None

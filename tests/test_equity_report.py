@@ -83,7 +83,7 @@ def test_report_names_in_chinese_are_found_in_the_block():
 
 def test_the_model_can_be_changed(tmp_path, monkeypatch):
     dear = W.worst_call(); monkeypatch.setattr(W, "MODEL", "deepseek-flash"); meta, sent, _, _ = go(tmp_path, monkeypatch)
-    assert sent[0]["model"] == meta["model"] == "deepseek-flash" and sent[0]["thinking"] == {"type": "enabled"} and sent[0]["reasoning_effort"] == "high" and W.worst_call() < dear / 2
+    assert sent[0]["model"] == meta["model"] == "deepseek-flash" and sent[0]["thinking"] == {"type": "enabled"} and sent[0]["reasoning_effort"] == "high" and all(64_000 in s.values() for s in sent) and W.worst_call() < dear / 2
 
 
 def test_second_pass_reads_the_same_input_and_the_first_report(tmp_path, monkeypatch):
