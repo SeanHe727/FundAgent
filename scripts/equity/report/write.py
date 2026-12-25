@@ -7,7 +7,7 @@ to say, and a few lines for the chapter. The program puts them, marked as notes,
 word. Each chapter is then written from the opening part of the sheet, its own part with the notes and the chapters already finished; the
 summary, the conclusion and the rating are written last, from the chapters and the red flags. Then one fresh call, thinking as hard as the model
 can, reads the whole sheet, without the notes, and the whole report and returns only corrections, which the program puts in; corrections that take a warning
-away or change the rating or a red flag are listed in result.json. Eleven red flags come from the program; the model judges only R6. A step
+away or change the rating are listed in result.json. The red flags come from the program. A step
 asks a second time only after a network error, a cut-off or an unreadable answer, or when a sentence to be corrected is not found. When the
 review fails, the text is kept as written and the report says so.
 With --notes only the notes are written; the same command without it goes on from there.
@@ -40,15 +40,7 @@ def worst_call():
     return (60_000 * PRICES[MODEL][1] + EFFORT["review"][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
 
 
-IDS = tuple(f"R{i}" for i in range(1, 13)); RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
-FLAG = "已公告清盘或终止合同 年报非标准审计意见 经理被立案或严重处罚 人数或净值预警 现任经理不到一年 买的和合同方向不符 改过业绩比较基准 规模一年翻倍 大跌时换经理且接手人经验不足 单个持有人占20%以上 前十大里有ST 限购或暂停申购".split()
-NOT_LOOKED = {"结果": "没查到", "依据": "资料里没有经理受处罚的记录，也没有核对过监管网站", "出处": "无"}      # R3
-
-
-class RedFlag(BaseModel):
-    status: Literal["有", "没有", "没查到"]
-    evidence: str = Field(description="依据")
-    source: str = Field(description="出处")
+RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
 
 
 class Ending(BaseModel):
@@ -56,7 +48,6 @@ class Ending(BaseModel):
     conclusion: str = Field(description="结论的正文，不写标题")
     rating: RATINGS = Field(description="档位")
     main_reasons: list[str] = Field(description="档位的主要原因")
-    contract: RedFlag = Field(description="红旗第 6 条：连续两期持仓和合同方向明显不符")
 
 
 class Correction(BaseModel):
@@ -82,7 +73,6 @@ class Review(BaseModel):
     corrections: list[Correction] = Field(description="修改清单；没有错误就是空的")
     rating: RATINGS = Field(description="检查后的档位")
     rating_reason: str = Field(description="档位维持或改变的理由，一句话")
-    contract: RedFlag | None = Field(description="红旗第 6 条需要改时，写改后的完整内容，依据里说明为什么改；不用改就是 null")
 
 
 def skill_text(*names):
@@ -155,7 +145,7 @@ def material(p, i, chapters, notes=None):
 
 
 def task(i, notes=False, wrong=()):
-    if i == 5: return f"资料到这里结束。五章都已经写好，现在写报告的摘要、结论、档位和主要原因，并判断红旗第 6 条。只用上面的几章、红旗和开头里的内容，不加新的事实。结论建议 {LENGTH[5]} 字左右，上限 {LIMIT[5]} 字。其余红旗的结果由程序填写，不用重复。"
+    if i == 5: return f"资料到这里结束。五章都已经写好，现在写报告的摘要、结论、档位和主要原因。只用上面的几章、红旗和开头里的内容，不加新的事实。结论建议 {LENGTH[5]} 字左右，上限 {LIMIT[5]} 字。红旗的结果由程序填写，不用重复。"
     before = "前面几章只供对照，说法要和它们一致，内容不用重复。" if i else ""
     if notes: before += "资料里用【批注】和【本章小结】框出来的，是动笔前打的草稿，不是资料。写的时候两边一起看：批注帮你想清楚意思，事实、数字和出处都回到资料里取；批注和资料不一致时，按资料写。正文里不提批注。"
     if wrong: before += f"批注里有几个数字，程序在资料里没有找到，要用之前先回到资料里核对：{'、'.join(wrong)}。"
@@ -163,17 +153,15 @@ def task(i, notes=False, wrong=()):
 
 
 def review_task(texts, e, noticed):
-    f = e.contract
-    body = "\n\n".join([*(f"【{k}】\n{v}" for k, v in texts.items()), f"【档位】\n{e.rating}", f"【红旗第 6 条】\n{f.status}；依据：{f.evidence}；出处：{f.source}"])
+    body = "\n\n".join([*(f"【{k}】\n{v}" for k, v in texts.items()), f"【档位】\n{e.rating}"])
     found = "\n\n程序先查到的几处：\n" + "\n".join(f"- {k}：{x}" for k, v in noticed.items() for x in v) if any(noticed.values()) else ""
-    return f"资料到这里结束。现在核对下面写好的整份报告。红旗表里其余各条由程序填写，不用核对。补充漏掉的内容时，写得简短。\n\n{body}{found}"
+    return f"资料到这里结束。现在核对下面写好的整份报告。红旗表由程序填写，不用核对。补充漏掉的内容时，写得简短。\n\n{body}{found}"
 
 
 def reminders(text, p, i):
-    """What a program can see without understanding the text: codes of red flags, the wrong word for he or she, peers without how alike they are, numbers that are not in the sheet."""
+    """What a program can see without understanding the text: the wrong word for he or she, peers without how alike they are, numbers that are not in the sheet."""
     out = []; opening = p["parts"]["开头"]
     if i < 5 and "〔" not in text: out.append("整章都没有注明出处，重要的事实和数字后面要补上")
-    if re.search(r"(?<![A-Za-z0-9])R(?:[1-9]|1[0-2])(?![A-Za-z0-9])", text): out.append("正文里有红旗编号")
     title = set(re.findall("先生|女士", "".join(re.findall(r"现任经理：[^\n]*", opening))))
     if len(title) == 1 and re.search(r"(?<!其)他(?!们)" if title == {"女士"} else "她", text): out.append(f"现任经理是{title.pop()}，这里用了另一个称呼，看看指的是谁")
     alike = re.findall(r"相似程度 ([\d.]+) 到 ([\d.]+)", p["parts"]["二"]) if i == 1 else []
@@ -198,18 +186,17 @@ def all_texts(chapters, e): return {"摘要": e.summary, **dict(zip(CHAPTERS, ch
 def corrected(chapters, e, review):
     """(the chapters, the ending, the corrections that could not be put in)"""
     t, left = correct(all_texts(chapters, e), review.corrections)
-    return [t[k] for k in CHAPTERS], Ending(summary=t["摘要"], conclusion=t["结论"], main_reasons=[x for x in t["主要原因"].split("\n") if x.strip()], rating=review.rating, contract=review.contract or e.contract), left
+    return [t[k] for k in CHAPTERS], Ending(summary=t["摘要"], conclusion=t["结论"], main_reasons=[x for x in t["主要原因"].split("\n") if x.strip()], rating=review.rating), left
 
 
 DOUBT = ("风险", "不确定", "疑问", "无法判断", "资料不足", "没有资料", "可能")      # words that a warning or a doubt usually has
 
 
 def to_look_at(e, review, left=()):
-    """What a person should see for themselves: warnings, doubts and whole sentences taken away, another rating, another red flag."""
+    """What a person should see for themselves: warnings, doubts and whole sentences taken away, another rating."""
     softer = lambda c: c.warning.strip() or any(c.revised.count(w) < c.original.count(w) for w in DOUBT)
     out = [dict(what="删掉或减弱了提醒" if softer(c) else "删掉了一句", **c.model_dump()) for c in review.corrections if c not in left and (softer(c) or not c.revised.strip())]
     if review.rating != e.rating: out.append(dict(what=f"档位从{e.rating}改成{review.rating}", why=review.rating_reason))
-    if review.contract and review.contract.status != e.contract.status: out.append(dict(what=f"红旗第 6 条从{e.contract.status}改成{review.contract.status}", why=review.contract.evidence))
     return out
 
 
@@ -217,14 +204,13 @@ def tidy_flags(p):
     """The program's red flags, with the evidence and the source as the sheet words them; as they are where the sheet has no such line."""
     out = {}
     for k, v in p["flags"].items():
-        m = re.search(rf"(?m)^- {k[1:]}\. [^\n]*?：{re.escape(v['结果'])}。(.*)〔([^〕]*)〕$", p["parts"]["六"]); out[k] = {**v, "依据": m[1], "出处": m[2]} if m else v
+        m = re.search(rf"(?m)^- {re.escape(k)}：{re.escape(v['结果'])}。(.*)〔([^〕]*)〕$", p["parts"]["六"]); out[k] = {**v, "依据": m[1], "出处": m[2]} if m else v
     return out
 
 
 def assemble(p, chapters, e):
     """The whole report. The program's red flags are taken as they are."""
-    by_code = {"R3": NOT_LOOKED, **tidy_flags(p), "R6": {"结果": e.contract.status, "依据": e.contract.evidence, "出处": e.contract.source.strip("〔〕 ")}}
-    return dict(summary=e.summary, **{f"chapter{i}": t for i, t in enumerate(chapters, 1)}, red_flags=[dict(id=k, status=by_code[k]["结果"], evidence=by_code[k]["依据"], source=by_code[k]["出处"]) for k in IDS], conclusion=e.conclusion, rating=e.rating, main_reasons=e.main_reasons)
+    return dict(summary=e.summary, **{f"chapter{i}": t for i, t in enumerate(chapters, 1)}, red_flags=[dict(id=k, status=v["结果"], evidence=v["依据"], source=v["出处"]) for k, v in tidy_flags(p).items()], conclusion=e.conclusion, rating=e.rating, main_reasons=e.main_reasons)
 
 
 def render(r, p, note=None):
@@ -233,7 +219,7 @@ def render(r, p, note=None):
     for i, t in enumerate(CHAPTERS, 1): x += [f"## {t}", no_title(r[f"chapter{i}"], t)]
     x += ["## 结论", re.sub(r"\A\s*#+\s*结论[^\n]*\n", "", no_title(r["conclusion"], "结论")).strip()]
     cell = lambda s: s.replace("|", "／").replace("\n", " ")
-    x += ["## 红旗检查", "| 编号 | 红旗 | 结果 | 依据 | 出处 |\n| --- | --- | --- | --- | --- |\n" + "\n".join(f"| {f['id']} | {FLAG[int(f['id'][1:]) - 1]} | {f['status']} | {cell(f['evidence'])} | {cell(f['source'])} |" for f in r["red_flags"]), "## 档位的主要原因", "\n".join(f"- {c}" for c in r["main_reasons"])]
+    x += ["## 红旗检查", "| 红旗 | 结果 | 依据 | 出处 |\n| --- | --- | --- | --- |\n" + "\n".join(f"| {f['id']} | {f['status']} | {cell(f['evidence'])} | {cell(f['source'])} |" for f in r["red_flags"]), "## 档位的主要原因", "\n".join(f"- {c}" for c in r["main_reasons"])]
     return "\n\n".join(x) + "\n"
 
 

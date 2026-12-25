@@ -2,7 +2,8 @@
 Usage: check.py --run RUN CODE [...] -> check.json beside the report. Finds numbers and citations that are not in the sheet; a right number with the wrong meaning is not found."""
 import json, re, sys
 from pathlib import Path
-sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parents[3])]
+from investment_agent.fund_sheet import FLAGS
 from signs import UNIT, matches, numbers, sign_fits, tidy
 ROOT = Path(__file__).resolve().parents[3]; OUT = ROOT / "data/equity/runs"; CAP = {"不建议": 0, "观察": 1, "值得考虑": 2}; NUM = r"(?<![\d.A-Za-z])-?\d[\d,]*(?:\.\d+)?"
 REPORTS = {"Q1": "一季报", "Q2": "二季报", "Q3": "三季报", "Q4": "四季报", "H1": "中报", "FY": "年报"}
@@ -46,9 +47,9 @@ def check(code):
                 if not any(x in c for x in SOURCES): bad_c.append(dict(部分=k, 引用=c, 问题="没有这个资料块", 原句=s.strip()))
                 bad_c += [dict(部分=k, 引用=c, 问题=f"资料里没有 {label}", 原句=s.strip()) for label, forms in periods(c) if not any(f in sheet for f in forms)]
             later += [dict(部分=k, 日期=m[0], 原句=s.strip()) for m in re.finditer(r"(20\d\d) ?[年-] ?(\d{1,2}) ?[月-] ?(\d{1,2})", s) if f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}" > day]
-    f = {x["id"]: x["status"] for x in r["red_flags"]}; on = lambda k: f.get(k) == "有" or flags.get(k, {}).get("结果") == "有"
-    cap = 0 if any(map(on, ("R1", "R2", "R3"))) else 1 if any(map(on, ("R4", "R5", "R6"))) else 2; size = {k: len(re.sub(r"〔[^〕]*〕|\s", "", t)) for k, t in text.items()}
-    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=[x["id"] for x in r["red_flags"]] == [f"R{i}" for i in range(1, 13)], 和程序查的红旗不同={k: (v["结果"], f.get(k)) for k, v in flags.items() if f.get(k) != v["结果"]}, 空的部分=[k for k, t in text.items() if not t.strip()], 没有出处的章=[k for k, t in text.items() if k.startswith("chapter") and "〔" not in t], 说资料没有的句子=[dict(部分=k, 原句=s.strip()) for k, t in text.items() for s in sentences(t) if re.search("资料(?:里|中)?(?:也)?(?:没有|未|缺)", s)], 正文字数=sum(v for k, v in size.items() if k not in ("summary", "main_reasons")), 各部分字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
+    f = {x["id"]: x["status"] for x in r["red_flags"]}
+    cap = 0 if "有" in (f.get(FLAGS[0]), f.get(FLAGS[1])) else 1 if f.get(FLAGS[2]) == "有" else 2; size = {k: len(re.sub(r"〔[^〕]*〕|\s", "", t)) for k, t in text.items()}
+    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=[x["id"] for x in r["red_flags"]] == list(FLAGS), 和程序查的红旗不同={k: (v["结果"], f.get(k)) for k, v in flags.items() if f.get(k) != v["结果"]}, 空的部分=[k for k, t in text.items() if not t.strip()], 没有出处的章=[k for k, t in text.items() if k.startswith("chapter") and "〔" not in t], 说资料没有的句子=[dict(部分=k, 原句=s.strip()) for k, t in text.items() for s in sentences(t) if re.search("资料(?:里|中)?(?:也)?(?:没有|未|缺)", s)], 正文字数=sum(v for k, v in size.items() if k not in ("summary", "main_reasons")), 各部分字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
     (folder / "check.json").write_text(json.dumps(out, ensure_ascii=False, indent=1)); return out
 
 

@@ -4,6 +4,7 @@ often a purchase on a past day was in loss after one or three years. s is indexe
 import pandas as pd
 
 r2 = lambda x: None if x is None or pd.isna(x) else round(float(x), 2)
+MONTHS_NEEDED = 12      # fewer months say nothing about rising and falling markets
 days = lambda a, b: (pd.Timestamp(b) - pd.Timestamp(a)).days
 
 
@@ -32,3 +33,25 @@ def after_holding(s, start, years):
     if not got: return None
     x = pd.Series(got); lost = x[x < 0]
     return {"买入日": f"{x.index[0]} 到 {x.index[-1]}", "买入日个数": len(x), "亏钱的买入日占比%": r2(len(lost) / len(x) * 100), "亏钱时的平均收益%": r2(lost.mean()) if len(lost) else "没有亏钱的买入日", "最差一次收益%": r2(x.min())}
+
+
+def longest_wait(s, start):
+    """The longest time from start on that a holder waited for a high to come back: {从, 到, 天数, 回到了}. None if the series never fell."""
+    x = s[s.index >= start]; high, at, best = x.iloc[0], x.index[0], None
+    for d, v in x.items():
+        if v < high and d != x.index[-1]: continue
+        if v < high or days(at, d) and (x[(x.index > at) & (x.index < d)] < high).any():
+            if not best or days(at, d) > best["天数"]: best = {"从": at, "到": d, "天数": days(at, d), "回到了": bool(v >= high)}
+        if v >= high: high, at = v, d
+    return best
+
+
+def both_ways(fund, index, start):
+    """Whole calendar months from start on, split by whether the index rose or fell: how many, the average return of each, and in how many the fund did better. None below MONTHS_NEEDED months."""
+    x = pd.DataFrame({"fund": fund, "index": index}).dropna(); x = x[x.index <= min(fund.index[-1], index.index[-1])]; last = pd.Timestamp(x.index[-1])
+    ends = x.groupby(x.index.str[:7]).tail(1); ends = ends[ends.index >= start]
+    if (last + pd.offsets.BDay(1)).month == last.month: ends = ends[ends.index < x.index[-1]]      # the month is not over yet
+    r = (ends / ends.shift() - 1).dropna() * 100
+    if len(r) < MONTHS_NEEDED: return None
+    part = lambda y: {"月数": len(y), "基金平均%": r2(y.fund.mean()), "指数平均%": r2(y["index"].mean()), "基金更好的月数": int((y.fund > y["index"]).sum())}
+    return {"从": ends.index[0], "到": ends.index[-1], "指数上涨的月份": part(r[r["index"] > 0]), "指数没有上涨的月份": part(r[r["index"] <= 0])}

@@ -1,6 +1,6 @@
 import pandas as pd, pytest
 
-from investment_agent.fund_facts import audit_opinion, benchmark_returns, denies_large_holder, distinct, first_day, in_office, left, predecessors, readable, section, shares, side_by_side, size_class, sole_name, style, tally, terms, weighted_median
+from investment_agent.fund_facts import audit_opinion, benchmark_returns, denies_large_holder, distinct, first_day, in_office, left, predecessors, readable, section, shares, side_by_side, size_class, sole_name, style, tally, terms, warned, weighted_median
 
 
 def test_first_table_and_third_column():
@@ -121,3 +121,12 @@ def test_wordings_of_no_large_holder():
 def test_names_are_written_for_a_reader():
     assert readable({"全基金净资产_元": {"2026-09-30": 1.0}, "市值_亿元_估算": 5, "换手率_单边%": 3, "报告": "2026Q3", "2025FY": "0", "代码": "168104"}) == {"全基金净资产（元）": {"2026-09-30": 1.0}, "市值（亿元，估算）": 5, "换手率（单边%）": 3, "报告": "2026年三季报", "2025年年报": "0", "代码": "168104"}
     assert readable("2026H1：本基金；2026Q3：本基金") == "2026年中报：本基金；2026年三季报：本基金"
+
+
+@pytest.mark.parametrize("text, answer", [
+    ("报告期内，本基金未出现连续二十个工作日基金份额持有人数量不满二百人或者基金资产净值低于五千万元的情形。", "没有"), ("无。", "没有"),
+    ("本基金本报告期未发生连续二十个工作日持有人不满二百人的情形。本基金曾连续六十个工作日基金资产净值低于人民币5000万元。", "有"),
+    ("本报告期内，本基金存在连续二十个工作日基金资产净值低于5000 万元的情形。", "有"),
+    ("本基金持有人数不足 200 人的情形持续超过 20 个工作日，尚无解决方案。", None), ("本基金未发生持有人数不满200人的情形。", None),
+    ("本基金未发生持有人数不满200人的情形，但资产净值连续六十个工作日低于5000万元。", None)])
+def test_a_warning_is_denied_only_in_plain_words_for_both_matters(text, answer): assert warned(text) == answer

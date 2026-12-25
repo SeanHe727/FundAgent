@@ -11,14 +11,14 @@ def load(name):
     spec = importlib.util.spec_from_file_location(f"equity_{name}", HERE / f"{name}.py"); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m); return m
 
 
-W, C = load("write"), load("check"); NUMBERS = [f"R{i}" for i in range(1, 13)]
-FLAGS = {k: {"结果": "没有", "依据": f"依据{k}", "出处": "基金公告标题"} for k in NUMBERS if k not in ("R3", "R6")}
+W, C = load("write"), load("check"); ENDED, AUDIT, LOW = NAMES = list(C.FLAGS)
+FLAGS = {k: {"结果": "没有", "依据": f"依据：{k}", "出处": "基金公告标题"} for k in NAMES}
 PARTS = {"开头": "- 基金：测试基金（000000）。分析日期 2026-12-21〔基金档案〕\n- 现任经理：某某女士，2024-12-31 开始〔基金经理〕", "一": "前十大合计占净值 59.4%〔持仓〕", "二": "近1年 -20.2%，截止 2026-12-21〔业绩和风险〕\n另外 30 只，加上本基金共 31 只，相似程度 0.78 到 0.87〔同类和大盘背景〕", "三": "最大回撤 -60.2%〔业绩和风险〕", "四": "规模 3.74 亿元〔规模和持有人〕", "五": "管理费 1.20%〔基金档案〕", "六": "单个持有人占 20% 以上：没有〔基金报告〕"}
 NOTES = dict(notes=[dict(number=1, text="草稿一句")], summary=["小结一句"])
 P = dict(code="000000", name="测试基金", day="2026-12-21", flags=FLAGS, changes=[], parts=PARTS, text="\n\n".join(PARTS.values()))
 FALL = "近一年跌了 20.2%〔业绩和风险，2026-12-21〕。相似程度 0.78 到 0.87〔同类和大盘背景〕。"
 SAME = "没有问题的一句。"
-ENDING = dict(summary=SAME, conclusion="结论一句。", rating="观察", main_reasons=["做法一致", "费用不高"], contract=dict(status="没有", evidence="行业不限", source="基金档案"))
+ENDING = dict(summary=SAME, conclusion="结论一句。", rating="观察", main_reasons=["做法一致", "费用不高"])
 
 
 def fix(part, original, revised, warning=""): return dict(part=part, original=original, revised=revised, evidence="资料原数字", kind="数字", warning=warning)
@@ -34,7 +34,7 @@ def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, **change):
     def reply(request):
         body = json.loads(request.content); text = "".join(m["content"] for m in body["messages"] if m["role"] == "user"); asked = text.split("资料到这里结束。")[1]
         name = next(f"{n}_note" for n, t in enumerate("一二三四五", 1) if asked.startswith(f"现在只批注第{t}章")) if asked.startswith("现在只批注") else "review" if asked.startswith("现在核对") else "6_write" if asked.startswith("五章都已经写好") else next(f"{n}_write" for n, t in enumerate("一二三四五", 1) if asked.startswith(f"现在只写第{t}章")); sent.append((name, body))
-        usual = dict(corrections=[], rating="观察", rating_reason="证据没有变", contract=None) if name == "review" else NOTES if name.endswith("note") else ENDING if name == "6_write" else plain(FALL if name == "2_write" else SAME)
+        usual = dict(corrections=[], rating="观察", rating_reason="证据没有变") if name == "review" else NOTES if name.endswith("note") else ENDING if name == "6_write" else plain(FALL if name == "2_write" else SAME)
         x = queue[name].pop(0) if queue.get(name) else {}
         if isinstance(x, int): return httpx.Response(x, json={})
         return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason=(x or {}).get("finish", "stop"), message=dict(role="assistant", content="坏的回答" if x is None else (usual | x)["text"] if "text" in usual else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
@@ -53,7 +53,7 @@ def test_each_chapter_gets_its_own_part_and_the_review_gets_everything(tmp_path,
         assert t.count("【文件：") == 2 and f"【文件：{W.REFERENCES[i]}】" in t and "五个问题要连起来看" in t and "拿资料逐句核对报告" not in t
     assert PARTS["六"] in asked["6_write"] and PARTS["二"] not in asked["6_write"] and FALL in asked["6_write"]
     assert "\\u" not in asked["1_write"] and "已经写好的几章" not in asked["1_write"] and FALL in asked["3_write"]
-    t = asked["review"]; assert all(x in t for x in PARTS.values()) and t.count("【文件：") == 8 and "草稿一句" not in t and "拿资料逐句核对报告" in t and all(f"【{k}】" in t for k in ("摘要", *W.CHAPTERS, "结论", "主要原因", "档位", "红旗第 6 条"))
+    t = asked["review"]; assert all(x in t for x in PARTS.values()) and t.count("【文件：") == 8 and "草稿一句" not in t and "拿资料逐句核对报告" in t and all(f"【{k}】" in t for k in ("摘要", *W.CHAPTERS, "结论", "主要原因", "档位"))
     page = (out / "report_annotated.md").read_text(); order = [page.index(f"## {t}") for t in ("摘要", *W.CHAPTERS, "结论", "红旗检查", "档位的主要原因")]; assert order == sorted(order)
     assert not found["数字问题"] and not found["引用问题"] and not found["空的部分"] and found["红旗齐全"] and not found["档位超过红旗上限"] and not found["和程序查的红旗不同"]
 
@@ -110,26 +110,27 @@ def test_a_correction_that_names_the_wrong_part_still_finds_its_sentence():
 
 
 def test_what_the_program_noticed_reaches_the_review(tmp_path, monkeypatch):
-    meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[plain("前十大合计占净值 59.4%〔持仓〕。")], s2_write=[plain("R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = said(sent[-1][1])
-    noticed = meta["reminders"][TWO]; assert len(noticed) == 6 and all(w in x for w, x in zip(("没有注明出处", "红旗编号", "称呼", "0.78 到 0.87", "20.2", "77.7"), noticed))
+    meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[plain("前十大合计占净值 59.4%〔持仓〕。")], s2_write=[plain("说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = said(sent[-1][1])
+    noticed = meta["reminders"][TWO]; assert len(noticed) == 5 and all(w in x for w, x in zip(("没有注明出处", "称呼", "0.78 到 0.87", "20.2", "77.7"), noticed))
     assert all(f"- {TWO}：{x}" in t for x in noticed) and not meta["reminders"][ONE] and [x["数字"] for x in found["数字问题"]] == ["20.2", "77.7"]
 
 
 def test_a_warning_taken_away_is_listed(tmp_path, monkeypatch):
-    doubt = "持仓可能和合同不符。"; changed = dict(status="没查到", evidence="资料没有定义", source="基金档案")
-    meta, _, _, _ = go(tmp_path, monkeypatch, s1_write=[plain(f"{doubt}第二句。第三句。")], sreview=[dict(corrections=[fix(ONE, doubt, "持仓和合同相符。"), fix(ONE, "第二句。", "", "没有依据"), fix(ONE, "第三句。", "改后。")], rating="不建议", contract=changed)])
-    assert [x["what"] for x in meta["to_look_at"]] == ["删掉或减弱了提醒"] * 2 + ["档位从观察改成不建议", "红旗第 6 条从没有改成没查到"] and meta["to_look_at"][1]["warning"] == "没有依据"
+    doubt = "持仓可能和合同不符。"
+    meta, _, _, _ = go(tmp_path, monkeypatch, s1_write=[plain(f"{doubt}第二句。第三句。")], sreview=[dict(corrections=[fix(ONE, doubt, "持仓和合同相符。"), fix(ONE, "第二句。", "", "没有依据"), fix(ONE, "第三句。", "改后。")], rating="不建议")])
+    assert [x["what"] for x in meta["to_look_at"]] == ["删掉或减弱了提醒"] * 2 + ["档位从观察改成不建议"] and meta["to_look_at"][1]["warning"] == "没有依据"
 
 
 def test_one_of_two_warnings_taken_away_is_listed():
-    review = W.Review(corrections=[W.Correction(**fix(ONE, "最大的风险是甲，乙也构成明显疑问。", "最大的风险是甲。"))], rating="观察", rating_reason="没有变", contract=None); e = W.Ending(**ENDING)
+    review = W.Review(corrections=[W.Correction(**fix(ONE, "最大的风险是甲，乙也构成明显疑问。", "最大的风险是甲。"))], rating="观察", rating_reason="没有变"); e = W.Ending(**ENDING)
     assert len(W.to_look_at(e, review)) == 1 and not W.to_look_at(e, review, review.corrections)
 
 
-def test_red_flags_come_from_the_program_except_the_sixth(tmp_path, monkeypatch):
-    changed = dict(status="有", evidence="改后", source="持仓"); meta, _, found, out = go(tmp_path, monkeypatch, flags=FLAGS | {"R4": {"结果": "有", "依据": "", "出处": ""}}, s6_write=[dict(rating="值得考虑")], sreview=[dict(rating="值得考虑", contract=changed | {"source": "〔持仓〕"})]); assert "| 改后 | 持仓 |" in (out / "report_basic.md").read_text()
-    f = {x["id"]: x for x in meta["report"]["red_flags"]}; assert list(f) == NUMBERS and f["R3"]["status"] == "没查到" and f["R4"]["status"] == "有" and f["R6"] == dict(id="R6", **changed) and f["R7"]["evidence"] == "依据R7"
-    assert found["档位超过红旗上限"] and meta["first_report"]["red_flags"][5]["status"] == "没有"
+def test_red_flags_come_from_the_program_and_limit_the_rating(tmp_path, monkeypatch):
+    best = dict(s6_write=[dict(rating="值得考虑")], sreview=[dict(rating="值得考虑")]); meta, sent, found, out = go(tmp_path / "a", monkeypatch, flags=FLAGS | {LOW: {"结果": "有", "依据": "原文", "出处": "基金报告"}}, **best)
+    assert [x["id"] for x in meta["report"]["red_flags"]] == NAMES and meta["report"]["red_flags"][2]["status"] == "有" and f"| {LOW} | 有 | 原文 | 基金报告 |" in (out / "report_basic.md").read_text() and found["档位超过红旗上限"] and not found["和程序查的红旗不同"]
+    assert "contract" not in said(sent[-1][1]) and not go(tmp_path / "b", monkeypatch, **best)[2]["档位超过红旗上限"]
+    assert go(tmp_path / "c", monkeypatch, flags=FLAGS | {ENDED: {"结果": "有", "依据": "", "出处": ""}})[2]["档位超过红旗上限"]      # 观察 is still too good
 
 
 def test_the_ending_is_corrected_too(tmp_path, monkeypatch):
@@ -206,8 +207,8 @@ def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):
 
 
 def test_the_table_of_red_flags_uses_the_words_of_the_sheet():
-    parts = {**PARTS, "六": "## 六、红旗\n\n- 1. 已公告清盘或终止合同：没有。写清楚的依据（只看标题）〔基金公告标题〕"}; out = W.tidy_flags(P | {"parts": parts})
-    assert out["R1"] == {"结果": "没有", "依据": "写清楚的依据（只看标题）", "出处": "基金公告标题"} and out["R2"] == FLAGS["R2"]
+    parts = {**PARTS, "六": "## 六、红旗\n\n- 已公告清盘或终止合同：没有。写清楚的依据（只看标题）〔基金公告标题〕"}; out = W.tidy_flags(P | {"parts": parts})
+    assert out[ENDED] == {"结果": "没有", "依据": "写清楚的依据（只看标题）", "出处": "基金公告标题"} and out[AUDIT] == FLAGS[AUDIT]
 
 
 def test_sentences_that_say_something_is_missing_are_listed(tmp_path, monkeypatch):

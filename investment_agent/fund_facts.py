@@ -48,6 +48,18 @@ def audit_opinion(text):
     m = re.search(r"审计意见类型[:：]?" + kind, t) or re.search(r"出具了?" + kind + r"的?审计报告", t); return m and m[1]
 
 
+def warned(s):
+    """Whether the passage on too few holders (200) or too few assets (50 million) says that it happened: 有, 没有, or None when the words are not known.
+    没有 needs a plain denial for each of the two matters, or one that covers the whole passage."""
+    s = re.sub(r"\s+", "", s); low = r"(?:(?:低于|不足|少于|不满)(?:人民币)?(?:5,?000|五千)万|(?:低于|不足|少于|不满)(?:200|二百)[人户名个])"; no = r"(?:未曾?|没有|不曾?|无)(?:出现|存在|发生)"
+    if re.search(r"(?:出现|存在|发生|(?<!未)(?<!不)曾)[^。]{0,40}" + low, re.sub(no + r"[^；。]*", "", s)): return "有"
+    if re.fullmatch(r"[^。；]{0,12}(?:无|不适用)[。；]?", s): return "没有"
+    lines = [x for x in re.split("[。；]", s) if x]; told = [x for x in lines if re.search(low, x)]
+    if any(not re.search(no, x) or re.search(r"但|不过|(?<!未)(?<!不)曾", x) for x in told): return None
+    if not told: return "没有" if lines and all(re.search(no, x) for x in lines) else None
+    return "没有" if all(any(re.search(k, x) for x in told) for k in (r"(?:200|二百)[人户名个]", r"(?:5,?000|五千)万")) else None
+
+
 SERVING = re.compile(r"(20\d\d) ?[年-] ?(\d{1,2}) ?[月-] ?(\d{1,2}) ?日? ?-(?!\d)(?! ?20\d\d ?[年-]) ?(?:(\d{1,2}(?:\.\d+)?) ?年?(?![\d月日]))?")      # first day, no last day, then years in the trade
 
 
