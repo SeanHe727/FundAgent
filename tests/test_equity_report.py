@@ -13,7 +13,7 @@ def load(name):
 
 W, C = load("write"), load("check"); NUMBERS = [f"R{i}" for i in range(1, 13)]
 FLAGS = {k: {"结果": "没有", "依据": f"依据{k}", "出处": "基金公告标题"} for k in NUMBERS if k not in ("R3", "R6")}
-PARTS = {"开头": "- 基金：测试基金（000000）。分析日期 2026-12-21〔基金档案〕\n- 现任经理：某某女士，2024-12-31 开始〔基金经理〕", "一": "前十大合计占净值 59.4%〔持仓〕", "二": "近1年 -20.2%，截止 2026-12-21〔业绩和风险〕\n连本基金共 31 只，相似程度 0.78 到 0.87〔同类和大盘背景〕", "三": "最大回撤 -60.2%〔业绩和风险〕", "四": "规模 3.74 亿元〔规模和持有人〕", "五": "管理费 1.20%〔基金档案〕", "六": "单个持有人占 20% 以上：没有〔基金报告〕"}
+PARTS = {"开头": "- 基金：测试基金（000000）。分析日期 2026-12-21〔基金档案〕\n- 现任经理：某某女士，2024-12-31 开始〔基金经理〕", "一": "前十大合计占净值 59.4%〔持仓〕", "二": "近1年 -20.2%，截止 2026-12-21〔业绩和风险〕\n另外 30 只，加上本基金共 31 只，相似程度 0.78 到 0.87〔同类和大盘背景〕", "三": "最大回撤 -60.2%〔业绩和风险〕", "四": "规模 3.74 亿元〔规模和持有人〕", "五": "管理费 1.20%〔基金档案〕", "六": "单个持有人占 20% 以上：没有〔基金报告〕"}
 P = dict(code="000000", name="测试基金", day="2026-12-21", flags=FLAGS, changes=[], parts=PARTS, text="\n\n".join(PARTS.values()))
 FALL = "近一年跌了 20.2%〔业绩和风险，2026-12-21〕。相似程度 0.78 到 0.87〔同类和大盘背景〕。"
 SAME = "没有问题的一句。"
@@ -67,7 +67,7 @@ def test_a_corrected_chapter_is_what_later_steps_read(tmp_path, monkeypatch):
 
 def test_what_the_program_noticed_reaches_the_check_of_that_chapter(tmp_path, monkeypatch):
     meta, sent, found, _ = go(tmp_path, monkeypatch, s2_write=[dict(text="R4 说他近一年涨了 20.2%，差 77.7 个百分点。")]); t = dict((n, said(b)) for n, b in sent)
-    noticed = meta["reminders"][W.CHAPTERS[1]]; assert len(noticed) == 5 and "红旗编号" in noticed[0] and "称呼" in noticed[1] and "0.78 到 0.87" in noticed[2] and "20.2" in noticed[3] and "77.7" in noticed[4]
+    noticed = meta["reminders"][W.CHAPTERS[1]]; assert len(noticed) == 6 and all(w in x for w, x in zip(("没有注明出处", "红旗编号", "称呼", "0.78 到 0.87", "20.2", "77.7"), noticed))
     assert all(x in t["2_check"] for x in noticed) and "程序先查到的几处：" not in t["1_check"] and [x["数字"] for x in found["数字问题"]] == ["20.2", "77.7"]
 
 
@@ -136,3 +136,18 @@ def test_page_footer_is_taken_out_of_a_sentence():
 def test_the_model_can_be_changed(tmp_path, monkeypatch):
     cheap = W.worst_call(); monkeypatch.setattr(W, "MODEL", "deepseek-v4-pro"); meta, sent, _, _ = go(tmp_path, monkeypatch); first = sent[0][1]
     assert first["model"] == meta["model"] == "deepseek-v4-pro" and first["thinking"] == {"type": "enabled"} and first["reasoning_effort"] == "high" and all(32_000 in b.values() for _, b in sent) and W.worst_call() > 2 * cheap
+
+
+def test_the_check_is_told_how_long_the_chapter_is(tmp_path, monkeypatch):
+    long = "这一句很长，" * 300; meta, sent, found, _ = go(tmp_path, monkeypatch, s1_write=[dict(text=long)]); t = dict((n, said(b)) for n, b in sent)
+    assert f"约 {W.LENGTH[0]} 字，现在是 {W.size(long)} 字" in t["1_check"] and "已经超出" in t["1_check"] and "已经超出" not in t["2_check"] and "不要越改越长" in t["2_check"] and "不要越改越长" not in t["6_check"]
+    assert "chapter1" in found["没有出处的章"] and "chapter2" not in found["没有出处的章"]
+
+
+def test_the_table_of_red_flags_uses_the_words_of_the_sheet():
+    parts = {**PARTS, "六": "## 六、红旗\n\n- 1. 已公告清盘或终止合同：没有。写清楚的依据（只看标题）〔基金公告标题〕"}; out = W.tidy_flags(P | {"parts": parts})
+    assert out["R1"] == {"结果": "没有", "依据": "写清楚的依据（只看标题）", "出处": "基金公告标题"} and out["R2"] == FLAGS["R2"]
+
+
+def test_sentences_that_say_something_is_missing_are_listed(tmp_path, monkeypatch):
+    s = "资料没有说明这件事。"; _, _, found, _ = go(tmp_path, monkeypatch, s4_write=[dict(text=s)]); assert found["说资料没有的句子"] == [dict(部分="chapter4", 原句=s)]

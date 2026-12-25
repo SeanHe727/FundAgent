@@ -22,6 +22,7 @@ CALLS = 2      # calls allowed in each step
 SETTING = {**SETTINGS, "max_tokens": 32_000, "timeout": 900}      # thinking counts as output
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
 LENGTH = (800, 600, 500, 500, 150)      # characters asked for in each chapter; 350 are left for the conclusion
+OVER = 1.2      # a chapter longer than its length by this much is sent to the check with the request to shorten it
 STEPS = 2 * (len(CHAPTERS) + 1)
 worst_call = lambda: 2 * (40_000 * PRICES[MODEL][1] + SETTING["max_tokens"] * PRICES[MODEL][2]) / 1e6      # dollars for one call at the peak price: a longer input than any so far and the longest answer allowed
 IDS = tuple(f"R{i}" for i in range(1, 13)); RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
@@ -74,6 +75,9 @@ ANSWER = "\n只输出一个 JSON 对象，不写别的内容。它要符合这�
 rules = lambda kind, *files: skill_text(*files) + ANSWER + json.dumps(kind.model_json_schema(), ensure_ascii=False)
 
 
+size = lambda text: len(re.sub(r"〔[^〕]*〕|\s", "", text))      # characters of a text without its sources
+
+
 def finished(chapters):
     """The chapters written so far, for the steps after them."""
     return "\n\n".join(f"【{CHAPTERS[i]}】\n{t}" for i, t in enumerate(chapters))
@@ -94,6 +98,7 @@ def task(i):
 def check_task(i, body, noticed):
     what = "摘要、结论、档位、主要原因和红旗第 6 条" if i == 5 else f"第{'一二三四五'[i]}章“{CHAPTERS[i][2:]}”"
     scope = "" if i == 5 else "其他各章、红旗、摘要、结论和档位不在这一次里，核对说明中和它们有关的几条这次不用管。"
+    if i < 5: scope += f"这一章约 {LENGTH[i]} 字，现在是 {size(body)} 字（不算出处）。" + ("已经超出，删掉对判断帮助最小的句子；" if size(body) > OVER * LENGTH[i] else "") + "补充漏掉的内容时，换掉次要的句子，不要越改越长。"
     found = "\n\n程序先查到的几处：\n" + "\n".join(f"- {x}" for x in noticed) if noticed else ""
     return f"资料到这里结束。现在只核对下面写好的{what}。{scope}\n\n{body}{found}"
 
@@ -101,6 +106,7 @@ def check_task(i, body, noticed):
 def reminders(text, p, i):
     """What a program can see without understanding the text: codes of red flags, the wrong word for he or she, peers without how alike they are, numbers that are not in the sheet."""
     out = []; opening = p["parts"]["开头"]
+    if i < 5 and "〔" not in text: out.append("整章都没有注明出处，重要的事实和数字后面要补上")
     if re.search(r"(?<![A-Za-z0-9])R(?:[1-9]|1[0-2])(?![A-Za-z0-9])", text): out.append("正文里有红旗编号")
     title = set(re.findall("先生|女士", "".join(re.findall(r"现任经理：[^\n]*", opening))))
     if len(title) == 1 and re.search(r"(?<!其)他(?!们)" if title == {"女士"} else "她", text): out.append(f"现任经理是{title.pop()}，这里用了另一个称呼，看看指的是谁")
@@ -132,9 +138,17 @@ def corrected_ending(e, check):
     return Ending(summary=t["摘要"], conclusion=t["结论"], main_reasons=[x for x in t["主要原因"].split("\n") if x.strip()], rating=check.rating, contract=check.contract or e.contract), left
 
 
+def tidy_flags(p):
+    """The program's red flags, with the evidence and the source as the sheet words them; as they are where the sheet has no such line."""
+    out = {}
+    for k, v in p["flags"].items():
+        m = re.search(rf"(?m)^- {k[1:]}\. [^\n]*?：{re.escape(v['结果'])}。(.*)〔([^〕]*)〕$", p["parts"]["六"]); out[k] = {**v, "依据": m[1], "出处": m[2]} if m else v
+    return out
+
+
 def assemble(p, chapters, e):
     """The whole report. The program's red flags are taken as they are."""
-    by_code = {"R3": NOT_LOOKED, **p["flags"], "R6": {"结果": e.contract.status, "依据": e.contract.evidence, "出处": e.contract.source}}
+    by_code = {"R3": NOT_LOOKED, **tidy_flags(p), "R6": {"结果": e.contract.status, "依据": e.contract.evidence, "出处": e.contract.source}}
     return dict(summary=e.summary, **{f"chapter{i}": t for i, t in enumerate(chapters, 1)}, red_flags=[dict(id=k, status=by_code[k]["结果"], evidence=by_code[k]["依据"], source=by_code[k]["出处"]) for k in IDS], conclusion=e.conclusion, rating=e.rating, main_reasons=e.main_reasons)
 
 

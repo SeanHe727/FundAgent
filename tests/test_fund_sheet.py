@@ -101,3 +101,27 @@ def test_parts_are_frozen_and_older_versions_have_none(tmp_path, monkeypatch, ma
     f = out / "000000/parts.json"; f.chmod(0o644); f.write_text("{}")
     with pytest.raises(ValueError): F.load("v2", "000000")
     monkeypatch.setattr(F, "FILES", F.FILES[:3]); F.freeze("v1", {"daily": ["000000"]}, lambda c: p); assert F.load("v1", "000000")["parts"] == {}
+
+
+def test_each_chapter_opens_with_whole_sentences(made):
+    p = made[0]; first = lambda k: p[k].split("### ")[1]
+    assert "从 18.0% 变为 18.5%。两季都在前十大的有 3 家，股数减少 1 家、没变 1 家、不确定 1 家；另有 1 家新进前十大" in first("一") and "市盈率位置低于 50 的 0 家、50 以上的 1 家" in first("一")
+    assert "本基金低 2.5 个百分点；另外 30 只最像的基金中位数 1.3%，本基金在里面的名次是 3/31 接近最好。这组基金和本基金的相似程度是 0.7 到 0.8" in first("二")
+    assert "张一任期（2030-01-31 起）：本基金最大回撤 -10.6%，偏股基金指数 -8.0%" in first("三") and "先看这几条" not in p["五"] and "连本基金" not in p["二"]
+
+
+def test_the_holding_result_stands_beside_the_index():
+    b, f, g = fund(); one = b[3]["持有满一定时间的结果"]["持有一年"]; one["基金"]["亏钱的买入日占比%"] = 60.04; one[AVG] = {**one["基金"], "亏钱的买入日占比%": 48.55}
+    assert "本基金有 60.0% 的买入日亏钱，同样的买入日换成偏股基金指数是 48.6%，本基金高 11.5 个百分点" in fund_sheet(b, f, g)[0]["三"]
+
+
+def test_a_large_holder_is_named_in_the_fourth_chapter_too():
+    b, f, g = fund(); f["R10"] = {"结果": "没有", "依据": "2030年中报：不存在。；2030年三季报：不存在。产品特有风险很长的一段", "出处": "基金报告"}; p, _ = fund_sheet(b, f, g)
+    assert "是否有单个持有人占到 20% 以上：没有。2030年中报：不存在；2030年三季报：不存在〔基金报告〕" in p["四"]
+
+
+def test_a_short_price_record_is_marked_beside_the_number():
+    b, f, g = fund(); b[5]["公司"][0]["股价（后复权）"] = {"近1年%": LACK}; one = fund_sheet(b, f, g)[0]["一"]; assert "其中甲的股价记录不满一年" in one and "50（记录不满一年）" in one
+
+
+def test_the_last_quarter_stands_in_the_opening(made): assert "最近一季（2030-09-30）只公布了前十大，合计 18.5%" in made[0]["开头"]

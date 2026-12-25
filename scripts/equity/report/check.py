@@ -48,7 +48,7 @@ def check(code):
             later += [dict(部分=k, 日期=m[0], 原句=s.strip()) for m in re.finditer(r"(20\d\d) ?[年-] ?(\d{1,2}) ?[月-] ?(\d{1,2})", s) if f"{m[1]}-{int(m[2]):02d}-{int(m[3]):02d}" > day]
     f = {x["id"]: x["status"] for x in r["red_flags"]}; on = lambda k: f.get(k) == "有" or flags.get(k, {}).get("结果") == "有"
     cap = 0 if any(map(on, ("R1", "R2", "R3"))) else 1 if any(map(on, ("R4", "R5", "R6"))) else 2; size = {k: len(re.sub(r"〔[^〕]*〕|\s", "", t)) for k, t in text.items()}
-    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=[x["id"] for x in r["red_flags"]] == [f"R{i}" for i in range(1, 13)], 和程序查的红旗不同={k: (v["结果"], f.get(k)) for k, v in flags.items() if f.get(k) != v["结果"]}, 空的部分=[k for k, t in text.items() if not t.strip()], 正文字数=sum(v for k, v in size.items() if k not in ("summary", "main_reasons")), 各部分字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
+    out = dict(档位=r["rating"], 档位超过红旗上限=r["rating"] in CAP and CAP[r["rating"]] > cap, 红旗齐全=[x["id"] for x in r["red_flags"]] == [f"R{i}" for i in range(1, 13)], 和程序查的红旗不同={k: (v["结果"], f.get(k)) for k, v in flags.items() if f.get(k) != v["结果"]}, 空的部分=[k for k, t in text.items() if not t.strip()], 没有出处的章=[k for k, t in text.items() if k.startswith("chapter") and "〔" not in t], 说资料没有的句子=[dict(部分=k, 原句=s.strip()) for k, t in text.items() for s in sentences(t) if re.search("资料(?:里|中)?(?:也)?(?:没有|未|缺)", s)], 正文字数=sum(v for k, v in size.items() if k not in ("summary", "main_reasons")), 各部分字数=size, 摘要句数=len(re.findall("[。！？]", re.sub(r"〔[^〕]*〕", "", r["summary"]))), 查过的引用=cites, 数字问题=bad_n, 引用问题=bad_c, 晚于分析日期=later)
     (folder / "check.json").write_text(json.dumps(out, ensure_ascii=False, indent=1)); return out
 
 
@@ -56,6 +56,7 @@ if __name__ == "__main__":
     if sys.argv[1:2] != ["--run"]: raise SystemExit(__doc__)
     OUT = OUT / sys.argv[2]
     for c in sys.argv[3:]:
-        o = check(c); print("####", c, {k: v for k, v in o.items() if not k.endswith("问题") and k != "晚于分析日期"}, "数字问题", len(o["数字问题"]), "引用问题", len(o["引用问题"]), "晚于", o["晚于分析日期"])
+        o = check(c); print("####", c, {k: v for k, v in o.items() if not k.endswith("问题") and k not in ("晚于分析日期", "说资料没有的句子")}, "数字问题", len(o["数字问题"]), "引用问题", len(o["引用问题"]), "晚于", o["晚于分析日期"])
+        for x in o["说资料没有的句子"]: print("M", x["部分"], "|", x["原句"][:200])
         for x in o["数字问题"]: print("N", x["部分"], x["数字"], "|", x["原句"][:260])
         for x in o["引用问题"]: print("C", x["引用"], x["问题"], "|", x["原句"][:160])
