@@ -137,10 +137,11 @@ class Sheet:
             late, early = (day(s) - day(a)).days >= HANDOVER, (day(b) - day(e)).days >= HANDOVER; names.setdefault(n, []).append(f"{s} 到 {e}" if late and early else f"{s} 起" if late else f"到 {e}" if early else "")
         when = lambda x: f"（{'；'.join(x)}）" if dates and any(x) else ""
         return "、".join((["更早的不详"] if self.terms and (min(day(self.terms[0][0]), day(b)) - day(a)).days >= max(need, 1) else []) + [n + when(x) for n, x in names.items()]) or "不详"
-    def course(self, pairs, f, unit=""):
-        """First, last, highest and lowest value of a series, and where it turned."""
+    def course(self, pairs, f, unit="", served=False):
+        """First, last, highest and lowest value of a series, among which days, and where it turned; served adds who managed at the highest and the lowest."""
         p = sorted(pairs); hi, lo = max(p, key=lambda z: z[1]), min(p, key=lambda z: z[1]); t = turns(p); one = lambda z: f"{z[0]} {f(z[1])}{unit}"
-        return f"最早 {one(p[0])}，最近 {one(p[-1])}；最高 {one(hi)}，最低 {one(lo)}；" + ("转折：" + "、".join(f"{d} {w} {f(v)}{unit}" for (d, v), w in t) if t else "没有转折")
+        by = lambda z: f"（当时的经理是{self.who(z[0], z[0])}）" if served else ""
+        return f"最早 {one(p[0])}，最近 {one(p[-1])}；这 {self.count(p, '季末的个数')} 个季末里，最高 {one(hi)}{by(hi)}，最低 {one(lo)}{by(lo)}；" + ("转折：" + "、".join(f"{d} {w} {f(v)}{unit}" for (d, v), w in t) if t else "没有转折")
     def chain(self, years, key):
         """Several calendar years in a row, compounded."""
         v = [self.y["按年收益率"][y][key] for y in years]; p = 1
@@ -200,7 +201,7 @@ class Sheet:
         hk = h["港股按全球行业分类占净值"]; w.append("- 港股" + ("：各季都没有港股" if set(map(str, hk.values())) == {"没有港股"} else "（全球行业分类，占净值，只写最大的五个行业）：" + "；".join(f"{k} " + (v if isinstance(v, str) else f"合计 {self.total(list(v.values()))}%，" + "、".join(f"{n} {show(x)}%" for n, x in sorted(v.items(), key=lambda z: -z[1])[:5])) for k, v in sorted(hk.items()))) + "〔持仓〕")
         w.append("\n### 行业\n\n各期完整持仓的前五大行业（占净值 %，申万行业）〔持仓〕：\n"); rows = []
         for x in self.fulls: d = x["前五大行业占净值%"]; rows.append((x["季度末"], self.at(x["季度末"]), x["只数"], show(x["合计占净值%"]), "、".join(f"{n} {show(v)}" for n, v in d.items()), self.total(list(d.values())), show(x.get("和上一期相同的公司占净值%"))))
-        w += [table(("日期", "时期", "只数", "股票合计", "前五大行业", "五项合计", "和上一次完整持仓相同的公司占净值"), rows), "- 占比最大的行业依次是：" + " → ".join(f"{next(iter(x['前五大行业占净值%']))}（{x['季度末']}）" for x in self.fulls) + "〔持仓〕"]
+        w += [table(("日期", "时期", "只数", "股票合计", "前五大行业", "五项合计", "和上一次完整持仓相同的公司占净值"), rows), "- 行业占净值变了，可能是买卖，也可能是股价涨跌或基金规模变化；资料没有按行业列股数，分不出来", "- 占比最大的行业依次是：" + " → ".join(f"{next(iter(x['前五大行业占净值%']))}（{x['季度末']}）" for x in self.fulls) + "〔持仓〕"]
         rest = sorted(self.full["行业占净值%"].items(), key=lambda z: -z[1])[5:]; big, small = [x for x in rest if x[1] >= 1], [x for x in rest if x[1] < 1]
         w.append(f"- 最近一次完整持仓（{self.full['季度末']}）里，第五大行业以后的：{'、'.join(f'{n} {show(v)}%' for n, v in big) or '没有占到 1% 的'}" + (f"；另有 {self.count(small, '占比不到 1 的行业计数')} 个行业各不到 1%，合计 {self.total([v for _, v in small], 2)}%" if small else "") + "〔持仓〕")
         return w + self.by_quarter() + self.last_full() + self.trading()
@@ -217,28 +218,40 @@ class Sheet:
         """Whether the ten largest grew because more was bought: by the number of shares, not by their part of the fund."""
         if len(self.quarters) < 2: return None
         a, b = self.quarters[-2:]; v = [x for (q, _), x in self.changes().items() if q == b]; n = lambda k: self.calc(v.count(k), "计数", 0); both = self.calc(len(v) - v.count("新进"), "计数", 0)
-        moved = "、".join(f"{k} {n(k)} 家" for k in ("增加", "减少", "没变", "不确定") if k in v)
-        return f"前十大合计占净值从 {a} 的 {self.tops_share(a)}% 变为 {b} 的 {self.tops_share(b)}%。{a} 和 {b} 都在前十大的有 {both} 家{f'，{b} 的股数和 {a} 比，{moved}' if moved else ''}；另有 {n('新进')} 家 {a} 不在前十大、{b} 进了前十大{'。股数没变的公司，占比变化来自股价或基金规模，不是买卖' if '没变' in v else ''}〔持仓；程序计算〕"
+        moved = "、".join(f"{k} {n(k)} 只" for k in ("增加", "减少", "没变", "不确定") if k in v)
+        return f"前十大合计占净值从 {a} 的 {self.tops_share(a)}% 变为 {b} 的 {self.tops_share(b)}%。{a} 和 {b} 都在前十大的股票有 {both} 只{f'，{b} 的股数和 {a} 比，{moved}' if moved else ''}；另有 {n('新进')} 只 {a} 不在前十大、{b} 进了前十大{'。股数没变的股票，占比变化来自股价或基金规模，不是买卖' if '没变' in v else ''}〔持仓；程序计算〕"
 
-    def is_new(self, c): return bool(c) and not number(fields(c.get("股价（后复权）")).get("近1年%"))
+    def record_of(self, c):
+        """How short the price record of a company is, when it is too short for its place in five years."""
+        p = fields(c.get("股价（后复权）")) if c else {}; return "" if not p else "不满一年" if not number(p.get("近1年%")) else "不满三年" if not number(p.get("近3年%")) else ""
 
     def dear(self):
         """How many of the ten largest are high or low in their own history, on both measures, and for which that says little."""
         q = self.quarters[-1]; by = {share(c): c for c in self.f["公司"]}; own = [(self.label(share(s)), by.get(share(s), {})) for s in self.tops[q]["股票"]]; place = "在自己近5年正值里的分位%"; out = []; seen = max((str(fields(c.get("PB")).get("日期") or "") for _, c in own), default="")
         for k, word in (("PE", "市盈率"), ("PB", "市净率")):
             v = [fields(c.get(k)).get(place) for _, c in own]; v = [x for x in v if number(x)]; none = len(own) - len(v)
-            if v: out.append(f"{word}位置低于 50 的 {self.calc(sum(x < 50 for x in v), '计数', 0)} 家、50 以上的 {self.calc(sum(x >= 50 for x in v), '计数', 0)} 家" + (f"、没有数据的 {self.calc(none, '计数', 0)} 家" if none else ""))
-        short = [n for n, c in own if self.is_new(c) and any(number(fields(c.get(k)).get(place)) for k in ("PE", "PB"))]
-        return f"{q} 前十大公司，拿每家公司{f' {seen} 前后' if seen else '现在'}的市盈率、市净率和同一家公司近五年的数值比（位置 0 是最低、100 是最高）：{'；'.join(out)}" + (f"。其中{'、'.join(short)}的股价记录不满一年，位置参考价值低" if short else "") + "〔持有的公司；程序计算〕" if out else None
+            if v: out.append(f"{word}位置低于 50 的 {self.calc(sum(x < 50 for x in v), '计数', 0)} 只、50 以上的 {self.calc(sum(x >= 50 for x in v), '计数', 0)} 只" + (f"、没有数据的 {self.calc(none, '计数', 0)} 只" if none else ""))
+        short = [f"{n}（{self.record_of(c)}）" for n, c in own if self.record_of(c) and any(number(fields(c.get(k)).get(place)) for k in ("PE", "PB"))]
+        return f"{q} 前十大股票，拿每只{f' {seen} 前后' if seen else '现在'}的市盈率、市净率，和同一家公司在这之前五年里的数值比（位置 0 是最低、100 是最高）：{'；'.join(out)}" + (f"。股价记录短、位置参考价值低的：{'、'.join(short)}" if short else "") + "〔持有的公司；程序计算〕" if out else None
 
     def by_quarter(self):
         w = ["### 每季前十大和股数变化\n"]; how = self.changes()
         n = lambda k: self.calc(sum(v == k for v in how.values()), "计数", 0); w += ['- 写法：公司 占净值 %（这个季末的股数和上一个季末比）。"新进"是上一个季末不在前十大，不一定是刚买；"不确定"是股数增加而股价同比例下跌，像买入也像送转股，资料没有送转记录。"没变"的公司占比变了，是股价或基金规模在变，不是买卖']
         if number(self.e.get("平均每季与上季重合只数")): w.append(f"- 每个季末的前十大和上一个季末相同的只数，平均 {show(self.e['平均每季与上季重合只数'])} 只〔程序估算〕")
-        w += [f"- {self.quarters[0]} 到 {self.quarters[-1]}，相邻两个季末都在前十大的共 {self.calc(sum(v in ('增加', '减少', '没变', '不确定') for v in how.values()), '计数', 0)} 次，后一个季末的股数和前一个季末比：增加 {n('增加')} 次、减少 {n('减少')} 次、没变 {n('没变')} 次、不确定 {n('不确定')} 次〔程序计算〕", "\n各季前十大〔持仓〕：\n", table(("季末", "时期", "前十大"), [(k, self.at(k), "；".join(f"{self.label(share(s))} {show(s[HOLD])}" + (f"（{how[k, share(s)]}）" if how[k, share(s)] else "") for s in self.tops[k]["股票"])) for k in reversed(self.quarters)])]
+        w += [f"- {self.quarters[0]} 到 {self.quarters[-1]}{'（包含前任时期）' if self.since and self.quarters[0] < self.since else ''}，相邻两个季末都在前十大的共 {self.calc(sum(v in ('增加', '减少', '没变', '不确定') for v in how.values()), '计数', 0)} 次，后一个季末的股数和前一个季末比：增加 {n('增加')} 次、减少 {n('减少')} 次、没变 {n('没变')} 次、不确定 {n('不确定')} 次〔程序计算〕", "\n各季前十大〔持仓〕：\n", table(("季末", "时期", "前十大"), [(k, self.at(k), "；".join(f"{self.label(share(s))} {show(s[HOLD])}" + (f"（{how[k, share(s)]}）" if how[k, share(s)] else "") for s in self.tops[k]["股票"])) for k in reversed(self.quarters)])]
+        w += self.twice()
         kind = {self.label(share(s)): s["行业"] or "没有分类" for k in self.quarters for s in self.tops[k]["股票"]}; group = {}
         for name, v in kind.items(): group.setdefault(v, []).append(name)
         return w + ["- 这些公司的行业：" + "；".join(f"{k}：{'、'.join(v)}" for k, v in sorted(group.items(), key=lambda z: -len(z[1]))) + "〔持仓〕"]
+
+    def twice(self):
+        """Companies held as A shares and in Hong Kong on the same day: two rows, but one company and one bet."""
+        out = []
+        for k, held in [*((f"{q} 前十大", self.tops[q]["股票"]) for q in reversed(self.quarters)), (f"{self.full['季度末']} 完整持仓", self.full["股票"])]:
+            by = {}
+            for s in held: by.setdefault(s["名称"], {})[share(s)[1]] = s[HOLD]
+            if x := [f"{n} A 股 {show(v[False])}%、港股 {show(v[True])}%，合计 {self.total([v[False], v[True]])}%" for n, v in by.items() if len(v) == 2]: out.append(f"{k}，{'，'.join(x)}")
+        return [f"- 同一家公司的 A 股和港股在表里各占一行，行业也分开算，数公司时算一家。同时持有的：{'；'.join(out)}〔持仓；程序计算〕"] if out else []
 
     def last_full(self):
         s = sorted(self.full["股票"], key=lambda z: -z[HOLD]); cut = run = 0
@@ -269,7 +282,7 @@ class Sheet:
         q = self.quarters[-1]; by = {self.label(share(c)): c for c in self.f["公司"]}; names = [self.label(share(s)) for s in self.tops[q]["股票"]]; have = [n for n in names if rows_of(by.get(n, {}).get("财务"))]; lost = [n for n in names if n not in have]; w = ["\n### 持有的公司\n"]
         spell = lambda r: f"{r[:4]} 年" + {"0331": "一季度", "0630": "上半年", "0930": "前三季度", "1231": "全年"}[r[4:]]; val = lambda n, k, f="数值": fields(by.get(n, {}).get(k)).get(f)
         price = lambda n, k: show(fields(by.get(n, {}).get("股价（后复权）")).get(k), 0); place = "在自己近5年正值里的分位%"; lossy = lambda f: number(f["归母净利润"]) and f["归母净利润"] < 0
-        spot = lambda n, k: show(val(n, k, place), 0) + ("（记录不满一年）" if self.is_new(by.get(n)) and number(val(n, k, place)) else "")
+        spot = lambda n, k: show(val(n, k, place), 0) + (f"（记录{r}）" if (r := self.record_of(by.get(n))) and number(val(n, k, place)) else "")
         if have:
             new = max(by[n]["财务"][0]["报告期"] for n in have); rows = []
             for n in names:
@@ -277,12 +290,12 @@ class Sheet:
                 if not f and not number(pe) and not number(val(n, "PB")): continue
                 rows.append((n + (f"（{spell(f['报告期'])}）" if f and f["报告期"] != new else ""), f"{size.split('（')[0]} {show(by[n].get('市值（亿元，估算）'), 0)}" if size and size != "缺" else "没有", show(f.get("营业总收入增长率")), "亏损" if loss else show(f.get("归属母公司净利润增长率")), "亏损" if number(pe) and pe < 0 else show(pe), spot(n, "PE"), show(val(n, "PB")), spot(n, "PB"),
                              show(f.get("净资产收益率(ROE)")), show(f.get("资产负债率")), show(f.get("经营活动净现金/归属母公司的净利润"), 2, "亏损，不算" if loss else "没有"), price(n, "近1年%"), price(n, "近3年%")))
-            w += [f"最近一季前十大（{q}，{self.tops[q]['公布日期']} 公布，占净值见上面“各季前十大”表）。增速、净资产收益率、负债率和现金流取自 {spell(new)}（累计，没有折成一年）；市盈率、市净率取自 {max((str(val(n, 'PB', '日期') or '') for n in names))} 前后；位置是这时的市盈率、市净率在同一家公司近五年数值里的高低，0 最低、100 最高；股价涨跌算到 {self.now}〔持有的公司〕：\n", table(("公司", "大小和市值（亿元，估算）", "收入增速 %", "利润增速 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "净资产收益率 %", "负债率 %", "经营现金流÷净利润", "股价近一年 %", "股价近三年 %"), rows)]
+            w += [f"最近一季前十大（{q}，{self.tops[q]['公布日期']} 公布，占净值见上面“各季前十大”表）。增速、净资产收益率、负债率和现金流取自 {spell(new)}（累计，没有折成一年）；市盈率、市净率取自 {max((str(val(n, 'PB', '日期') or '') for n in names))} 前后；位置是上面这个日期的市盈率、市净率，在同一家公司之前五年数值里的高低，0 最低、100 最高；股价涨跌算到 {self.now}〔持有的公司〕：\n", table(("公司", "大小和市值（亿元，估算）", "收入增速 %", "利润增速 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "净资产收益率 %", "负债率 %", "经营现金流÷净利润", "股价近一年 %", "股价近三年 %"), rows)]
         does = [(n, by[n]["主营业务"]) for n in names if isinstance(by.get(n, {}).get("主营业务"), dict)]
         if does: w += [f"- 主营业务（公司现在的介绍，{max(x['取得日期'] for _, x in does)} 取得，不是分析日期当时的）〔持有的公司〕：" + "；".join(f"{n}：{x['原文'].rstrip('。')}" for n, x in does) + (f"。没有取到的：{'、'.join(n for n in names if n not in dict(does))}" if len(does) < len(names) else "")]
         if lost: w.append(f"- 前十大里没有财务资料的：{'、'.join(lost)}〔持有的公司〕")
         if have:
-            w.append('- 大小：大是市值 500 亿元以上，中是 100 到 500 亿元，小是 100 亿元以下。股价近一年写"没有"的，股价记录不满一年，估值位置参考价值低'); gain = [(n, by[n]["财务"][0]) for n in have if number(by[n]["财务"][0]["归母净利润"]) and by[n]["财务"][0]["归母净利润"] > 0 and number(by[n]["财务"][0].get("扣非净利润"))]
+            w.append('- 大小：大是市值 500 亿元以上，中是 100 到 500 亿元，小是 100 亿元以下。估值位置后面写了“记录不满一年”或“不满三年”的，参考价值低'); gain = [(n, by[n]["财务"][0]) for n in have if number(by[n]["财务"][0]["归母净利润"]) and by[n]["财务"][0]["归母净利润"] > 0 and number(by[n]["财务"][0].get("扣非净利润"))]
             w.append("- 利润里一次性收益多的（扣掉一次性收益以后，利润少两成以上）：" + ("；".join(f"{n}，{spell(f['报告期'])}净利润 {self.yi(f['归母净利润'])} 亿元，扣掉一次性收益后 {self.yi(f['扣非净利润'])} 亿元" for n, f in gain if f["扣非净利润"] < .8 * f["归母净利润"]) or f"{len(gain)} 家盈利公司里没有") + "〔持有的公司〕")
             terms = sorted({f["报告期"] for n in have for f in by[n]["财务"]}); at = lambda n, r: next((f for f in by[n]["财务"] if f["报告期"] == r), {}); profit = lambda v: self.calc(v / 1e8, f"{v:.0f}÷1 亿") if number(v) else "没有"
             w += ["\n各年净利润，亿元（看有没有亏损年份、利润是否处在特别高或特别低的一年）〔持有的公司〕：\n", table(("公司", *map(spell, terms)), [(n, *(profit(at(n, r).get("归母净利润")) for r in terms)) for n in have])]
@@ -290,8 +303,8 @@ class Sheet:
             w.append(f"- 前十大里有财务资料的 {self.count(have)} 家公司的中位数（每家一票）：" + "；".join(f"{spell(r)} 净资产收益率 {middle('净资产收益率(ROE)', r)}%、负债率 {middle('资产负债率', r)}%、经营现金流÷净利润 {middle('经营活动净现金/归属母公司的净利润', r, 2)}" for r in dict.fromkeys([new, *[r for r in terms if r.endswith("1231")][-1:]])) + "〔持有的公司〕")
         def weighted(k):
             x = fields(self.e.get(k)); return f"{show(x['数值'])}（覆盖占净值 {show(x['覆盖占净值%'])}%" + (f"，没有计入{'、'.join(x['未计入'])}" if x.get("未计入") else "") + "）" if number(x.get("数值")) else "没有"
-        w.append(f"- {q} 前十大按占比加权：市盈率 {weighted('前十大加权市盈率')}，市净率 {weighted('前十大加权市净率')}。大盘和同类基金的市盈率、市净率，资料没有，所以这两个数是高是低没有可以比的〔程序估算〕"); c = self.h["完整持仓的公司特征"]; s = c["公司大小"]; mid = lambda k: show(fields(c.get(k)).get("中位数")); part = lambda word: percent(next((v for k, v in s.items() if k.startswith(word)), None))
-        return w + [f"- 整只基金的特征（持仓按 {self.full['季度末']}，中位数按占净值加权；大盘和同类基金的同样数字，资料没有，不能说偏高或偏低）：有资料的公司占净值 {show(s['覆盖占净值%'])}%，其余不知道。大公司占净值 {part('大')}，中等 {part('中')}，小 {part('小')}；收入增速中位数 {percent(fields(c.get('营收增长率%')).get('中位数'))}，利润增速 {percent(fields(c.get('净利润增长率%')).get('中位数'))}，市盈率 {mid('市盈率')}（亏损公司占净值 {show(fields(c.get('市盈率')).get('亏损公司占净值%'))}%，不计入），市净率 {mid('市净率')}〔持仓〕", f"- 大小、增长和估值只能算 {self.full['季度末']} 这一次。更早几次完整持仓在当时的市值和估值、和规模相近公司的比较，资料都没有"]
+        w.append(f"- {q} 前十大按占比加权（市盈率、市净率取自 {max((str(val(n, 'PB', '日期') or '') for n in names))} 前后）：市盈率 {weighted('前十大加权市盈率')}，市净率 {weighted('前十大加权市净率')}。大盘和同类基金的市盈率、市净率，资料没有，所以这两个数是高是低没有可以比的〔程序估算〕"); c = self.h["完整持仓的公司特征"]; s = c["公司大小"]; mid = lambda k: show(fields(c.get(k)).get("中位数")); part = lambda word: percent(next((v for k, v in s.items() if k.startswith(word)), None))
+        return w + [f"- 整只基金的特征（持仓按 {self.full['季度末']}，公司数据取自 {self.now} 以前最近一次公布，中位数按占净值加权；大盘和同类基金的同样数字，资料没有，不能说偏高或偏低）：有资料的公司占净值 {show(s['覆盖占净值%'])}%，其余不知道。大公司占净值 {part('大')}，中等 {part('中')}，小 {part('小')}；收入增速中位数 {percent(fields(c.get('营收增长率%')).get('中位数'))}，利润增速 {percent(fields(c.get('净利润增长率%')).get('中位数'))}，市盈率 {mid('市盈率')}（亏损公司占净值 {show(fields(c.get('市盈率')).get('亏损公司占净值%'))}%，不计入），市净率 {mid('市净率')}〔持仓〕", f"- 大小、增长和估值只能算 {self.full['季度末']} 这一次。更早几次完整持仓在当时的市值和估值、和规模相近公司的比较，资料都没有"]
 
     # ---- 二
     def against(self):
@@ -303,7 +316,7 @@ class Sheet:
             t = f"{label}{'' if k.endswith('任期内') else f'，经理是{self.who(self.ago(k), self.now)}'}：本基金收益 {show(mine)}%，"
             t += f"同一时期偏股基金指数收益 {show(index)}%，本基金比偏股基金指数{'高' if mine >= index else '低'} {self.minus(max(mine, index), min(mine, index))} 个百分点；" if number(index) else "偏股基金指数没有这么早的数据；"
             if not isinstance(q, dict): out.append(t + "没有和最像的基金比〔业绩和风险〕"); continue
-            n = q["共几只"] - 1; t += f"同一时期，和本基金最像的另外 {self.calc(n, str(n + 1) + '−1', 0)} 只基金收益中位数 {show(q['收益%']['其他基金的中位数'])}%，加上本基金共 {q['共几只']} 只，本基金的收益从高到低排 {rank(q['收益%']['名次'])}。这 {n} 只最像的基金和本基金的相似程度是 {alike(q['相似度'])}" + ("" if told else "（1 是完全同步，0 是没有关系）") + (f"，而且只有 {n} 只，参考价值低" if n < FEW else ""); told = True
+            n = q["共几只"] - 1; t += f"同一时期，和本基金最像的另外 {self.calc(n, str(n + 1) + '−1', 0)} 只基金收益中位数 {show(m := q['收益%']['其他基金的中位数'])}%，本基金比这个中位数{'高' if mine >= m else '低'} {self.minus(max(mine, m), min(mine, m))} 个百分点；加上本基金共 {q['共几只']} 只，本基金的收益从高到低排 {rank(q['收益%']['名次'])}。这 {n} 只最像的基金和本基金的相似程度是 {alike(q['相似度'])}" + ("" if told else "（1 是完全同步，0 是没有关系）") + (f"，而且只有 {n} 只，参考价值低" if n < FEW else ""); told = True
             out.append(t + "〔业绩和风险；同类和大盘背景〕")
         return out
 
@@ -323,12 +336,19 @@ class Sheet:
         w.append("\n### 逐年和各时间段\n\n收益 %。年中行业、年末行业是这一年 6 月 30 日、12 月 31 日完整持仓里的前三大，写“没有”是那一天的持仓资料没有〔业绩和风险；持仓〕：\n"); lead = {x["季度末"]: "、".join(list(x["前五大行业占净值%"])[:3]) for x in self.fulls}; names = [self.short(k) for k in self.indices]; gap = "本基金减偏股基金指数（百分点）"
         w.append(table(("年份", "谁在管理", "本基金", gap, *names, "年中行业", "年末行业"), [(y + (f" 到 {self.now[5:]}" if y == self.now[:4] else ""), by(y), show(r["基金"]), self.minus(r["基金"], r[avg]), *(show(r[k]) for k in self.indices), lead.get(f"{y}-06-30", "没有"), lead.get(f"{y}-12-31", "还没到" if y == self.now[:4] else "没有")) for y, r in sorted(yearly.items()) if number(r["基金"])]))
         w.append(table(("时间段", "谁在管理", "本基金", gap, *names), [(f"{k}（{self.ago(k)} 到 {self.now}）", self.who(self.ago(k), self.now), show(r["基金"]), self.minus(r["基金"], r[avg]), *(show(r[j]) for j in self.indices)) for k, r in self.y["区间收益率"].items()]))
-        if len(years) > 1: b = max(years, key=lambda y: yearly[y]["基金"]); l = [y for y in years if y != b]; w.append(f"- {years[0]} 年到 {self.now} 累计：本基金收益 {self.chain(years, '基金')}%，同一时期偏股基金指数收益 {self.chain(years, avg)}%。{b} 年是本基金收益最高的一年（经理是{by(b)}；本基金 {show(yearly[b]['基金'])}%，偏股基金指数 {show(yearly[b][avg])}%）；本基金和偏股基金指数都去掉 {b} 年，本基金累计收益 {self.chain(l, '基金')}%，偏股基金指数累计收益 {self.chain(l, avg)}%〔程序计算〕")
+        if len(years) > 1: b = max(years, key=lambda y: yearly[y]["基金"]); l = [y for y in years if y != b]; w.append(f"- {years[0]} 年到 {self.now} 累计：本基金收益 {self.chain(years, '基金')}%，同一时期偏股基金指数收益 {self.chain(years, avg)}%。在 {years[0]} 年到 {self.now} 这 {self.count(years, '年数')} 个年份里，本基金收益最高的是 {b} 年（经理是{by(b)}；本基金 {show(yearly[b]['基金'])}%，偏股基金指数 {show(yearly[b][avg])}%）；本基金和偏股基金指数都去掉 {b} 年，本基金累计收益 {self.chain(l, '基金')}%，偏股基金指数累计收益 {self.chain(l, avg)}%" + (f"。没有算进来的年份：{'、'.join(f'{y} 年本基金 {show(yearly[y]['基金'])}%' for y in early)}，偏股基金指数没有{'这一年' if len(early) == 1 else '这几年'}的数据" if (early := [y for y in sorted(yearly) if number(yearly[y]["基金"]) and not number(yearly[y][avg])]) else "") + "〔程序计算〕")
         w += self.seasons(); div = rows_of(self.a["分红"]); w.append("- 收益都按分红再投资计算；指数是价格指数，不含分红。资料里的分红：" + ("；".join(f"{x['日期']} 每份 {x['每份']} 元" for x in div) or "没有") + "〔业绩和风险；基金档案〕"); return w + self.benchmark() + self.alike()
 
     def season(self, b):
         """One quarter's return from the size and number of units, with dividends of the quarter put back: (return %, how)."""
         a = self.ends[self.ends.index(b) - 1]; paid = sum(x["每份"] for x in rows_of(self.a["分红"]) if a < x["日期"] <= b); return ((self.nav[b] + paid) / self.nav[a] - 1) * 100, f"{b} 的单位净值 {self.nav[b] + paid:.6f}÷上季末 {self.nav[a]:.6f} 减 1"
+
+    def with_payouts(self, a, b):
+        """The rise from quarter end a to b with payouts put back in: a payout lowers the unit value, so its change alone says too little."""
+        paid = [x for x in rows_of(self.a["分红"]) if a < x["日期"] <= b]; p = 1
+        if not paid: return ""
+        for k in self.ends[self.ends.index(a) + 1:self.ends.index(b) + 1]: p *= 1 + self.season(k)[0] / 100
+        return f"（期间分过红：{'、'.join(f'{x['日期']} 每份 {x['每份']} 元' for x in paid)}，分红会让单位净值变低；算上分红再投资，收益是 {self.calc((p - 1) * 100, '各季(1＋收益)连乘减 1')}%）"
 
     def seasons(self):
         q = [k for k in self.ends[1:] if self.since and k > self.since][-8:]; this = [k for k in self.ends[1:] if k[:4] == self.now[:4]]; r = self.y["按年收益率"].get(self.now[:4], {}).get("基金"); p = 1
@@ -352,10 +372,10 @@ class Sheet:
     # ---- 三
     def fell(self):
         """The deepest fall under the present manager beside the funds most like it and the index."""
-        out = []
+        out = []; deeper = lambda a, b: f"{'多' if a < b else '少'}跌 {self.minus(max(a, b), min(a, b))} 个百分点"
         for label, k, _, r in self.periods()[:max(len(self.tenures), 1)]:
             q = self.like.get(k); mine, index = (fields(r.get(x)).get(RISK) for x in ("基金", self.avg)); when = lambda x: f"（{r[x]['回撤前高点']} 到 {r[x]['回撤最低日']}）"
-            if number(mine): out.append(f"{label}：本基金最大回撤 {show(mine)}%{when('基金')}，" + (f"同一时期和本基金最像的另外 {self.calc(q['共几只'] - 1, str(q['共几只']) + '−1', 0)} 只基金最大回撤中位数 {show(q[RISK]['其他基金的中位数'])}%，本基金的最大回撤从小到大排 {rank(q[RISK]['名次'])}，" if isinstance(q, dict) else "") + (f"同一时期偏股基金指数最大回撤 {show(index)}%{when(self.avg)}" if number(index) else "偏股基金指数没有这么早的数据"))
+            if number(mine): out.append(f"{label}：本基金最大回撤 {show(mine)}%{when('基金')}，" + (f"同一时期和本基金最像的另外 {self.calc(q['共几只'] - 1, str(q['共几只']) + '−1', 0)} 只基金最大回撤中位数 {show(m := q[RISK]['其他基金的中位数'])}%，本基金比这个中位数{deeper(mine, m)}，最大回撤从小到大排 {rank(q[RISK]['名次'])}，" if isinstance(q, dict) else "") + (f"同一时期偏股基金指数最大回撤 {show(index)}%{when(self.avg)}，本基金比偏股基金指数{deeper(mine, index)}" if number(index) else "偏股基金指数没有这么早的数据"))
         return "；".join(out) + "〔业绩和风险；同类和大盘背景〕" if out else None
 
     def lost_days(self):
@@ -363,7 +383,7 @@ class Sheet:
         out = []
         for k, v in self.y["持有满一定时间的结果"].items():
             a, b = (fields(fields(v).get(x)) for x in ("基金", self.avg)); mine, index = (x.get("亏钱的买入日占比%") for x in (a, b)); mean = lambda x: f"（亏钱时平均收益 {show(x['亏钱时的平均收益%'])}%）" if number(x.get("亏钱时的平均收益%")) else ""
-            if number(mine) and number(index): out.append(f"{k}：在 {a['买入日']} 的每个交易日各买一次，每次都持有满期（{a['买入日'][:10]} 到 {self.now} 的经理是{self.who(a['买入日'][:10], self.now)}）。买本基金，有 {show(mine)}% 的买入日亏钱{mean(a)}；同样这些日子买偏股基金指数，有 {show(index)}% 的买入日亏钱{mean(b)}。亏钱的买入日占比，" + (f"本基金比偏股基金指数{'高' if mine > index else '低'} {self.minus(max(mine, index), min(mine, index))} 个百分点" if mine != index else "本基金和偏股基金指数一样") + "〔业绩和风险〕")
+            if number(mine) and number(index): out.append(f"{k}：在 {a['买入日']} 的每个交易日各买一次，共 {show(a['买入日个数'], 0)} 次，每次都持有满期（{a['买入日'][:10]} 到 {self.now} 的经理是{self.who(a['买入日'][:10], self.now)}）。买本基金，有 {show(mine)}% 的买入日亏钱{mean(a)}；同样这些日子买偏股基金指数，有 {show(index)}% 的买入日亏钱{mean(b)}。亏钱的买入日占比，" + (f"本基金比偏股基金指数{'高' if mine > index else '低'} {self.minus(max(mine, index), min(mine, index))} 个百分点" if mine != index else "本基金和偏股基金指数一样") + "〔业绩和风险〕")
         return out
 
     def risks(self):
@@ -373,7 +393,7 @@ class Sheet:
             for _, k, _, r in periods:
                 if x := fields(r.get(key)): seen.setdefault((x["回撤前高点"], x["回撤最低日"], x[RISK]), (x, []))[1].append(k)
             for (a, b, v), (x, ks) in seen.items():
-                back = str(x["恢复日"]); at = lambda k: "" if not (z := fields(x.get("数值"))) else f"（{show(z[k], 0)} 点）" if z["叫法"] == "点" else f"（{z['叫法']} {show(z[k], 4)}）"; w.append(f"- {'本基金' if key == '基金' else self.short(key)}，{'、'.join(ks)}里跌得最多的一次：最大回撤 {show(v)}%，从 {a} 的高点{at('高点')}到 {b} 的低点{at('低点')}，历时 {self.calc((day(b) - day(a)).days, f'{b} 减 {a}', 0)} 天；" + (f"到 {self.now}{at('最后') or ' '}还没有回到 {a} 的高点，比 {a} 的高点低 {show(-x['最后一天比前高点低%'])}%" if "没有恢复" in back else f"{back} 回到 {a} 的高点，从 {a} 算 {x['从前高点到恢复的天数']} 天，从 {b} 算 {x['从最低点到恢复的天数']} 天") + (f"。{a} 到 {b} 下跌期间的经理是{self.who(a, b)}" if key == "基金" else "") + "〔业绩和风险〕")
+                back = str(x["恢复日"]); at = lambda k: "" if not (z := fields(x.get("数值"))) else f"（{show(z[k], 0)} 点）" if z["叫法"] == "点" else f"（{z['叫法']} {show(z[k], 4)}）"; w.append(f"- {'本基金' if key == '基金' else self.short(key)}在{'、'.join(ks)}跌得最多的一次：最大回撤 {show(v)}%，从 {a} 的高点{at('高点')}到 {b} 的低点{at('低点')}，历时 {self.calc((day(b) - day(a)).days, f'{b} 减 {a}', 0)} 天；" + (f"到 {self.now}{at('最后') or ' '}还没有回到 {a} 的高点，比 {a} 的高点低 {show(-x['最后一天比前高点低%'])}%" if "没有恢复" in back else f"{back} 回到 {a} 的高点，从 {a} 算 {x['从前高点到恢复的天数']} 天，从 {b} 算 {x['从最低点到恢复的天数']} 天") + (f"。{a} 到 {b} 下跌期间的经理是{self.who(a, b)}" if key == "基金" else "") + "〔业绩和风险〕")
         vol = lambda x: show(fields(x).get("年化波动%")); w += ["\n最大回撤 %，和同一时间段的同类基金比〔业绩和风险；同类和大盘背景〕：\n", self.compared(RISK), "### 年化波动（净值每天起伏的大小，折成一年）\n\n单位 %〔业绩和风险〕：\n", table(("时间段", "本基金", *map(self.short, drawn)), [(label, vol(r["基金"]), *(vol(r.get(j)) for j in drawn)) for label, _, _, r in periods]), "年化波动 %，和同一时间段的同类基金比〔业绩和风险；同类和大盘背景〕：\n", self.compared("年化波动%"), "### 过去随便哪天买、持有满期的结果\n\n每个交易日各买一次，持有满期后看盈亏〔业绩和风险〕：\n"]
         cases = [(k, j, d) for k, v in self.y["持有满一定时间的结果"].items() if isinstance(v, dict) for j, d in v.items() if isinstance(d, dict)]
         if cases: w += [table(("持有多久", "买入日", "买入日个数", "买什么", "亏钱的买入日占比 %", "亏钱时平均收益 %", "最差一次 %"), [(k, d["买入日"], d["买入日个数"], "本基金" if j == "基金" else self.short(j), show(d["亏钱的买入日占比%"]), show(d["亏钱时的平均收益%"], none="没有亏过"), show(d["最差一次收益%"])) for k, j, d in cases]), f"- 说的是过去，不是以后亏钱的概率；没有扣申购费和赎回费；相邻买入日的结果很相近，不是独立的样本。{(early := min(d['买入日'][:10] for _, _, d in cases))} 到 {self.now} 的经理是{self.who(early, self.now)}"]
@@ -383,7 +403,7 @@ class Sheet:
         if lost: w.append(f"- {'、'.join(f'{k}（占净值 {show(mine[k])}%）' for k in lost)}也在最大的三个行业里，但资料没有{'、'.join(lost)}的涨跌和估值\n")
         if not big: return w + ["- 资料没有"]
         spans = list(big[0]["区间收益率%"]); v = lambda i, k, n=1: show(fields(i.get("估值")).get(k), n); days = [fields(i.get("估值")).get("日期") for i in big]; first = [d for i in big if (d := fields(i.get("估值")).get("从"))]; since = f" {min(first)} 以来" if first else "近几年"
-        return w + [f"估值日期 {max(filter(None, days), default='没有')}。{'只看 A 股。' if self.has_hk() else ''}位置是行业在估值日期的市盈率、市净率，在同一个行业{since}各月末（最后一个是估值日期）的数值里的高低，0 最低、100 最高；收益是行业指数，算到 {self.now}。基金不是一直持有这些行业，见第一章〔同类和大盘背景〕：\n", table(("行业", f"{self.full['季度末']} 占净值 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "用了几个月末", *(f"{k}（{self.ago(k)} 起）%" for k in spans)), [(i["行业"], show(i["占净值%"]), v(i, "市盈率"), v(i, "市盈率分位%", 0), v(i, "市净率"), v(i, "市净率分位%", 0), v(i, "月末个数", 0), *(show(i["区间收益率%"][k]) for k in spans)) for i in big]), "- 同样几段时间偏股基金指数的收益：" + "，".join(f"{k} {percent(fields(self.y['区间收益率'].get(k)).get(self.avg))}" for k in spans) + "〔业绩和风险〕"]
+        return w + [f"估值日期 {max(filter(None, days), default='没有')}。{'只看 A 股。' if self.has_hk() else ''}位置是行业在估值日期的市盈率、市净率，在同一个行业{since}各月末（最后一个是估值日期）的数值里的高低，0 最低、100 最高；收益是行业指数，算到 {self.now}。基金不是一直持有这些行业，见第一章〔同类和大盘背景〕：\n", table(("行业", f"{self.full['季度末']} 占净值 %", "市盈率", "市盈率位置", "市净率", "市净率位置", "用了几个月末", *(f"{k}（{self.ago(k)} 起）%" for k in spans)), [(i["行业"], show(i["占净值%"]), v(i, "市盈率"), v(i, "市盈率分位%", 0), v(i, "市净率"), v(i, "市净率分位%", 0), v(i, "月末个数", 0) + ("（不到三年，位置参考价值低）" if number(z := fields(i.get("估值")).get("月末个数")) and z < 36 else ""), *(show(i["区间收益率%"][k]) for k in spans)) for i in big]), "- 同样几段时间偏股基金指数的收益：" + "，".join(f"{k} {percent(fields(self.y['区间收益率'].get(k)).get(self.avg))}" for k in spans) + "〔业绩和风险〕"]
 
     def has_hk(self): return any(isinstance(v, dict) for v in self.h["港股按全球行业分类占净值"].values())
 
@@ -407,17 +427,20 @@ class Sheet:
     def record(self, name, v):
         """What one manager did with other funds."""
         w = []; own = self.a["名称"]; jobs = [z for z in rows_of(v.get("任职记录")) if isinstance(z, dict) and z["基金"] != own]; made = lambda z: float(z["任期回报"].strip("%")) if re.fullmatch(r"-?[\d.]+%", str(z["任期回报"])) else None; all_jobs = fields(v.get("管过的其他基金（合计）"))
+        def above(word, n):
+            """The names of the jobs that did better than the index, when the list has as many as were counted."""
+            x = [z["基金"] for z in jobs if (z["止"] == "至今") == (word != "已结束") and number(made(z)) and number(i := z["同期中证偏股型基金指数%"]) and made(z) > i]; return f"（{'、'.join(x)}）" if len(x) == n else ""
         for word, k in (("已结束", "已结束的任职"), ("现在还在管", "现在还在管的")):
             if (e := fields(all_jobs.get(k))) and not e["共几段"]: w.append(f"- {name}管过的其他基金，没有{word}的〔基金经理〕")
-            elif e: w.append(f"- {name}管过的其他基金，{word}的 {e['共几段']} 段：{e['赚钱']} 段赚钱、{e['亏钱']} 段亏钱" + (f"、{e['没有数字']} 段没有收益资料" if e["没有数字"] else "") + (f"；能和同一任职时期的偏股基金指数比的 {e['能和同期指数比的']} 段里，" + (f"{e['其中高于指数']} 段的任期收益高于偏股基金指数" if e["其中高于指数"] else "没有一段的任期收益高于偏股基金指数") if e["能和同期指数比的"] else "；没有能和同一任职时期的偏股基金指数比的") + "〔基金经理〕")
+            elif e: w.append(f"- {name}管过的其他基金，{word}的 {e['共几段']} 段：{e['赚钱']} 段赚钱、{e['亏钱']} 段亏钱" + (f"、{e['没有数字']} 段没有收益资料" if e["没有数字"] else "") + (f"；能和同一任职时期的偏股基金指数比的 {e['能和同期指数比的']} 段里，" + (f"{e['其中高于指数']} 段的任期收益高于偏股基金指数{above(word, e['其中高于指数'])}" if e["其中高于指数"] else "没有一段的任期收益高于偏股基金指数") if e["能和同期指数比的"] else "；没有能和同一任职时期的偏股基金指数比的") + "〔基金经理〕")
         done = [z for z in jobs if z["止"] != "至今"]; paid = [z for z in done if made(z) is not None]
         if paid:
             spans = []
             for a, b in sorted((z["起"], z["止"]) for z in done):
                 if spans and a <= spans[-1][1]: spans[-1][1] = max(b, spans[-1][1])
                 else: spans.append([a, b])
-            told = lambda z: f"{z['基金']}（{z['起']} 到 {z['止']}，任期收益 {show(made(z))}%，同期偏股基金指数 {percent(z['同期中证偏股型基金指数%'])}）"; hi, lo = max(paid, key=made), min(paid, key=made); w.append(f"  - {name}已结束的任职里，任期收益最高的是{told(hi)}，最低的是{told(lo)}；{name}已结束的任职覆盖 {'、'.join(f'{a} 到 {b}' for a, b in spans)}" + ("，中间的空档没有记录" if len(spans) > 1 else ""))
-        if jobs: w += [f"\n{name}管过的其他基金，收益 %〔基金经理〕：\n", table(("基金", "分类", "起", "止", "任期收益", "同期偏股基金指数"), [(z["基金"], z["新浪分类"], z["起"], z["止"], show(made(z)), show(z["同期中证偏股型基金指数%"])) for z in jobs])]
+            told = lambda z: f"{z['基金']}（{z['起']} 到 {z['止']}，任期收益 {show(made(z))}%，同期偏股基金指数 {percent(z['同期中证偏股型基金指数%'])}）"; hi, lo = max(paid, key=made), min(paid, key=made); w.append(f"  - {name}已结束、又有收益资料的 {self.count(paid, '有收益资料的任职段数')} 段任职里，任期收益最高的是{told(hi)}，最低的是{told(lo)}；{name}已结束的任职覆盖 {'、'.join(f'{a} 到 {b}' for a, b in spans)}" + ("，中间的空档没有记录" if len(spans) > 1 else ""))
+        if jobs: w += [f"\n{name}管过的其他基金，收益 %〔基金经理〕：\n", table(("基金", "分类", "起", "止", "任期收益", "同期偏股基金指数", "任期收益减偏股基金指数（百分点）"), [(z["基金"], z["新浪分类"], z["起"], z["止"], show(made(z)), show(z["同期中证偏股型基金指数%"]), self.minus(made(z), z["同期中证偏股型基金指数%"])) for z in jobs])]
         core = lambda t: re.sub(r"(混合|股票|型|证券投资基金|发起式|[A-Z]$)", "", t)
         for y, m, d, title in re.findall(r"(\d{4})年(\d{1,2})月(\d{1,2})日(?:起|至今|起至今)?担任([^；。]*?基金)基金经理", v.get("简历", "")):
             z = next((z for z in rows_of(v.get("任职记录")) if isinstance(z, dict) and core(z["基金"]) == core(title)), None)
@@ -430,14 +453,14 @@ class Sheet:
         return f"- 全基金规模和 5,000 万元（0.50 亿元）的预警线比：最近一个季末 {q} 的全基金规模是 {self.yi(v)} 亿元，比 0.50 亿元{'低' if v < LINE else '高'} {gap} 亿元。{ends[0]} 到 {q} 的 {self.count(ends, '季末的个数')} 个季末里，" + (f"全基金规模低于 0.50 亿元的有 {self.count(low, '低于 5,000 万元的季末个数')} 个：" + "、".join(f"{k} {self.yi(size[k])} 亿元" for k in low[-6:]) + ("（只列最近六个）" if len(low) > 6 else "") if low else "没有一个低于 0.50 亿元") + "。只比了季末，季中的情况看第六部分的红旗〔规模和持有人；程序计算〕"
 
     def scale(self):
-        size, units, e = self.g["全基金净资产（元）"], self.units, self.ends; w = ["\n### 规模和持有人\n", f"- 全基金规模（亿元）：{self.course(size.items(), self.yi)}〔规模和持有人〕", f"- 本份额的份额（亿份）：{self.course(units.items(), self.yi)}〔规模和持有人〕"]
+        size, units, e = self.g["全基金净资产（元）"], self.units, self.ends; w = ["\n### 规模和持有人\n", f"- 全基金规模（亿元）：{self.course(size.items(), self.yi, served=True)}〔规模和持有人〕", f"- 本份额的份额（万份）：{self.course(units.items(), lambda v: self.wan([v]))}〔规模和持有人〕"]
         w.append(self.above_the_line(size))
-        base = max((k for k in e if self.since and k <= self.since), default=e[0]); move = lambda a, b: f"{b} 和 {a} 比，份额从 {self.yi(units[a])} 亿份变为 {self.yi(units[b])} 亿份，变化 {self.calc((units[b] / units[a] - 1) * 100, f'{units[b]:.0f}÷{units[a]:.0f} 减 1')}%；单位净值从 {self.calc(self.nav[a], f'{a} 的净资产÷份额', 4)} 变为 {self.calc(self.nav[b], f'{b} 的净资产÷份额', 4)}，变化 {self.calc((self.nav[b] / self.nav[a] - 1) * 100, f'{b} 的单位净值 {self.nav[b]:.6f}÷上季末 {self.nav[a]:.6f} 减 1')}%"
+        base = max((k for k in e if self.since and k <= self.since), default=e[0]); move = lambda a, b: f"{b} 和 {a} 比，份额从 {self.wan([units[a]])} 万份变为 {self.wan([units[b]])} 万份，变化 {self.calc((units[b] / units[a] - 1) * 100, f'{units[b]:.0f}÷{units[a]:.0f} 减 1')}%；单位净值从 {self.calc(self.nav[a], f'{a} 的净资产÷份额', 4)} 变为 {self.calc(self.nav[b], f'{b} 的净资产÷份额', 4)}，变化 {self.calc((self.nav[b] / self.nav[a] - 1) * 100, f'{b} 的单位净值 {self.nav[b]:.6f}÷上季末 {self.nav[a]:.6f} 减 1')}%" + self.with_payouts(a, b)
         w.append(f"- 规模变化来自申购赎回还是涨跌（只算本份额）：{f"现任经理最早 {self.since} 上任，{base} 是{'这之前最近的' if base <= self.since else '资料里最早的'}季末。" if self.since else ""}{move(base, e[-1])}" + (f"。最近两个季度：{move(e[-3], e[-2])}；{move(e[-2], e[-1])}" if len(e) > 2 else "") + "〔程序计算〕"); rows = []; flow = lambda ks: [self.wan([self.size[k][c] for k in ks]) for c in ("申购（份）", "赎回（份）")]
         cut = max(self.since or "", f"{int(self.now[:4]) - 2}-12-31"); early = [k for k in e if k <= cut]
-        for y in sorted({k[:4] for k in early}): ks = [k for k in early if k[:4] == y]; z = ks[-1]; rows.append((f"{z}（{y} 年{'全年' if len(ks) == 4 else f' {len(ks)} 个季度'}）", self.at(z), self.yi(size.get(z)), self.yi(units[z]), *flow(ks)))
-        rows += [(f"{k}（单季）", self.at(k), self.yi(size.get(k)), self.yi(units[k]), *flow([k])) for k in e if k > cut]; word = "前任时期写年末值和全年申购、赎回合计，现任时期写每季" if cut == self.since else f"{cut} 和以前写年末值和全年申购、赎回合计，以后写每季"
-        w += [f"\n{word}〔规模和持有人〕：\n", table(("时间", "时期", "全基金规模 亿元", "本份额 亿份", "申购 万份", "赎回 万份"), rows), "持有人（占份额 %）〔规模和持有人〕：\n"]; people = sorted((x for x in rows_of(self.g["持有人结构"]) if isinstance(x, dict)), key=lambda z: z["报告期"])
+        for y in sorted({k[:4] for k in early}): ks = [k for k in early if k[:4] == y]; z = ks[-1]; rows.append((f"{z}（{y} 年{'全年' if len(ks) == 4 else f' {len(ks)} 个季度'}）", self.at(z), self.yi(size.get(z)), self.wan([units[z]]), *flow(ks)))
+        rows += [(f"{k}（单季）", self.at(k), self.yi(size.get(k)), self.wan([units[k]]), *flow([k])) for k in e if k > cut]; word = "前任时期写年末值和全年申购、赎回合计，现任时期写每季" if cut == self.since else f"{cut} 和以前写年末值和全年申购、赎回合计，以后写每季"
+        w += [f"\n{word}〔规模和持有人〕：\n", table(("时间", "时期", "全基金规模 亿元", "本份额 万份", "申购 万份", "赎回 万份"), rows), "持有人（占份额 %）〔规模和持有人〕：\n"]; people = sorted((x for x in rows_of(self.g["持有人结构"]) if isinstance(x, dict)), key=lambda z: z["报告期"])
         return w + [table(("日期", "时期", "户数", "机构", "个人", "公司员工", "基金公司自己"), [(z["报告期"], self.at(z["报告期"]), show(z["户数"], 0), show(z["机构%"]), show(z["个人%"]), show(z["员工%"], 2), show(z["管理人%"])) for z in people])]
 
     # ---- 五 and 六

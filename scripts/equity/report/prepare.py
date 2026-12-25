@@ -2,6 +2,7 @@
 
 Differences from the saved packets, listed in `changes`: the last trading day of share prices is given as the day really used; snapshots carry the day they were taken; gaps between returns, time in office and the days a comparison covers are written out next to the numbers they come from."""
 import json, re, sys
+from datetime import date
 from pathlib import Path
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(ROOT / "scripts/equity"))
 import build10 as B
@@ -40,27 +41,27 @@ def flags(code, day, blocks):
     b = {n: blocks[n] for n in blocks}; due = [r for d, r in published(code, day) if d >= ago]; recent = [r for r in due if on_file(code, r)]; lost = [r for r in due if r not in recent]; gap = f"{'、'.join(lost)} 的报告没有取到；" if lost else ""; last = {k: max((r for r in due if r[4:] in ks), default=None) for k, ks in (("season", ("Q1", "Q2", "Q3", "Q4")), ("half", ("H1", "FY")))}
     # R1: the notice that ends the fund itself, not one that ends a seller's service
     end = [(d, t) for d, t in notices(code) if d <= day and re.search(r"基金合同终止|财产清算|清算报告", t)]; may = [x for x in end if re.search("可能|提示", x[1])]; done = [x for x in end if x not in may]; x = done or may
-    put("R1", "有" if done else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) + ("；只是提示可能终止，还没有公告终止" if may and not done else "") or "公告标题里没有基金合同终止或清算", "基金公告标题")
+    put("R1", "有" if done else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) + ("；只是提示可能终止，还没有公告终止" if may and not done else "") or "只看了公告标题，标题里没有基金合同终止或清算", "基金公告标题")
     # R2
     y = max((r for d, r in published(code, day) if r.endswith("FY")), default=None); s = audit_opinion(report(code, y)) if y and on_file(code, y) else None
     put("R2", "没查到" if not s else "没有" if s == "标准无保留意见" else "有", f"{y} 年度报告的审计意见类型：{s}" if s else f"{y or '最近的年度报告'} 没有取到，或没有找到审计意见", "基金年度报告")
     # R4
     said = {r: section(report(code, r), "资产净值预警说明") or section(report(code, r), "资产净值预警情形的说明") for r in recent}; bad = {r: s for r, s in said.items() if s and re.search(r"(出现|存在|发生)[^。]{0,40}(低于5000万元|低于5,000万元|低于五千万元|不满200人|不满二百人)", re.sub(r"(未|没有|不)(出现|存在|发生)[^；。]*", "", s))}
-    size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元" + (f"；{n['报告期']} 持有人 {n['户数']:,.0f} 户" if isinstance(n, dict) and n["户数"] else "")
-    put("R4", "有" if bad else "没查到" if lost or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f"{'、'.join(r)} 报告原文" + (f'（文字取自 {r[0]}，其余相同或只是截止日期更早）' if len(r) > 1 else '') + f'：{x}' for r, x in distinct(bad))}；" if bad else f"{'、'.join(said)} 的预警说明，都没有说基金出现过持有人不满 200 人或净资产低于 5,000 万元的情形；") + tail, "基金报告；7 规模和持有人")
+    unread = {r: s for r, s in said.items() if s and r not in bad and not re.search("未|没有|无|不存在", s)}    # words this program does not know: neither 有 nor 没有
+    size = b[7]["全基金净资产_元"]; q = max(size); n = b[7]["持有人结构"][0]; tail = f"{q} 全基金净资产 {size[q] / 1e4:,.0f} 万元（预警线 5,000 万元）" + (f"；{n['报告期']} 持有人 {n['户数']:,.0f} 户（预警线 200 人）" if isinstance(n, dict) and n["户数"] else "")
+    put("R4", "有" if bad else "没查到" if lost or unread or not said or any(s is None for s in said.values()) else "没有", gap + (f"{'；'.join(f"{'、'.join(r)} 报告原文" + (f'（文字取自 {r[0]}，其余相同或只是截止日期更早）' if len(r) > 1 else '') + f'：{x}' for r, x in distinct(bad))}；" if bad else f"程序认不出下面的说法是有还是没有，列出原文：{'；'.join(f'{r}：{s}' for r, s in unread.items())}；" if unread else f"{'、'.join(said)} 的预警说明，都没有说基金出现过持有人不满 200 人或净资产低于 5,000 万元的情形；") + tail, "基金报告；7 规模和持有人")
     # R5 and R9: people still serving, from the latest report
     bio = b[2]["最近一份报告里的简介"]; bio = bio["原文"] if isinstance(bio, dict) else ""; people = list(b[2]["现任"]) if isinstance(b[2]["现任"], dict) else []; serving = in_office(bio, people); starts = [d for _, d, _ in serving]; known = bool(serving)
-    put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people) or '姓名没有取到'}，任职日期 {'、'.join(starts) or '没有取到'}", "2 基金经理")
+    put("R5", "没查到" if not known else "有" if max(starts) > ago else "没有", f"现任经理 {'、'.join(people) or '姓名没有取到'}，任职日期 {'、'.join(starts) or '没有取到'}；{ago} 以后上任的才算不到一年", "2 基金经理")
     total = B.nav(code)[3]; season = {}
     for s in starts:
         y, k = int(s[:4]), (int(s[5:7]) - 1) // 3; a = total[total.index < f"{y}-{3 * k + 1:02d}-01"]; z = total[total.index <= f"{y}-{3 * k + 3:02d}-31"]; season[s] = (z.iloc[-1] / a.iloc[-1] - 1) * 100
-    years = [int(y) if y == int(y) else y for _, _, y in serving if y is not None]
-    hit = [s for s in starts if season[s] < -15]; fresh = [y for y in years if y < 2]
-    put("R9", "没查到" if not known or len(years) != len(serving) else "有" if hit and fresh else "没有", "；".join(f"{s} 接任，接任的这一季（{s[:4]} 年第 {(int(s[5:7]) - 1) // 3 + 1} 季度）基金收益 {season[s]:.2f}%，跌 15% 以上才算大跌" for s in starts) + f"；现任经理从业年限 {years} 年", "2 基金经理；程序按净值计算")
+    then = [(n, d, y, y is not None and y - (date.fromisoformat(q) - date.fromisoformat(d)).days / 365.25) for n, d, y in serving]; hit = [x for x in then if season[x[1]] < -15]    # the report gives years in the trade today; the flag asks about the day of taking over
+    put("R9", "没查到" if not known or any(y is None for _, _, y, _ in then) else "有" if any(t < 2 for *_, t in hit) else "没有", "；".join(f"{n or '现任经理'} {s} 接任，接任的这一季（{s[:4]} 年第 {(int(s[5:7]) - 1) // 3 + 1} 季度）基金收益 {season[s]:.2f}%，跌 15% 以上才算大跌" + ("；从业年限没有取到" if y is None else f"；最近一份报告写从业 {y:g} 年，往回推，接任时约 {max(t, 0):.1f} 年，不到 2 年才算新手") for n, s, y, t in then), "2 基金经理；程序按净值计算")
     # R7
-    notes = [n for n in notices(code) if n[0] <= day]; x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"{ago} 之后的公告标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
+    notes = [n for n in notices(code) if n[0] <= day]; x = [(d, t) for d, t in notes if ago < d <= day and "业绩比较基准" in t]; put("R7", "有" if x else "没有", "；".join(f"{d} 公告《{t}》" for d, t in x) or f"只看了公告标题，{ago} 之后的标题里没有调整业绩比较基准", "1 基金档案；基金公告标题")
     # R8
-    old = f"{int(q[:4]) - 1}{q[4:]}"; r = size.get(old) and size[q] / size[old]; put("R8", "没查到" if not r else "有" if r >= 2 else "没有", (f"全基金净资产 {old} 是 {size[old] / 1e4:,.0f} 万元，" if r else f"没有 {old} 的规模，") + f"{q} 是 {size[q] / 1e4:,.0f} 万元" + (f"，是一年前的 {r:.2f} 倍" if r else ""), "7 规模和持有人")
+    old = f"{int(q[:4]) - 1}{q[4:]}"; r = size.get(old) and size[q] / size[old]; put("R8", "没查到" if not r else "有" if r >= 2 else "没有", (f"全基金净资产 {old} 是 {size[old] / 1e4:,.0f} 万元，" if r else f"没有 {old} 的规模，") + f"{q} 是 {size[q] / 1e4:,.0f} 万元" + (f"，是 {old} 的 {r:.2f} 倍，2 倍以上才算翻倍" if r else ""), "7 规模和持有人")
     # R10
     said = {r: section(report(code, r), "单一投资者持有基金份额比例达到或超过20%的情况") if on_file(code, r) else None for r in (last["half"], last["season"]) if r}
     put("R10", "没查到" if not said or any(s is None for s in said.values()) else "没有" if all(map(denies_large_holder, said.values())) else "有", "；".join(f"{r}：{(s and (s if denies_large_holder(s) else holders(code, r, s)) or ('没找到这一节' if on_file(code, r) else '报告没有取到'))}" for r, s in said.items()), "基金报告")
