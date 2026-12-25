@@ -1,6 +1,6 @@
 """Write one report per fund with DeepSeek, chapter by chapter, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--model NAME] [--notes] [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --draft] [--settle] CODE [...]
 
 First the model reads the whole sheet once for each of the five chapters and writes notes on it: one after a passage where there is something
 to say, and a few lines for the chapter. The program puts them, marked as notes, into a copy of that part; the sheet itself stays word for
@@ -10,7 +10,8 @@ can, reads the whole sheet, without the notes, and the whole report and returns 
 away or change the rating are listed in result.json. The red flags come from the program. A step
 asks a second time only after a network error, a cut-off or an unreadable answer, or when a sentence to be corrected is not found. When the
 review fails, the text is kept as written and the report says so.
-With --notes only the notes are written; the same command without it goes on from there.
+With --notes only the notes are written; the same command without it goes on from there. With --draft the chapters and the ending are written
+from the sheet alone, without notes and without the review.
 Keeps everything in data/equity/runs/RUN/CODE/ and never overwrites a report; a run that stopped halfway goes on from the last finished
 step. No step starts when it could take the run past the budget. The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
@@ -34,10 +35,10 @@ LIMIT = (1300, 1200, 800, 650, 200, 450)      # beyond this a chapter is only ma
 def setting(kind): return {**SETTING, "openai_reasoning_effort": EFFORT[kind][0], "max_tokens": EFFORT[kind][1]}
 
 
-def worst_call():
-    """Dollars for the dearest call, a review: a longer input than any so far and the longest answer allowed, at the peak price if the next hour touches it."""
+def worst_call(kind="review"):
+    """Dollars for the dearest call of this kind: a longer input than any so far and the longest answer allowed, at the peak price if the next hour touches it."""
     t = dt.datetime.now(dt.timezone.utc); peak = is_peak(t) or is_peak(t + dt.timedelta(hours=1))
-    return (60_000 * PRICES[MODEL][1] + EFFORT["review"][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
+    return (60_000 * PRICES[MODEL][1] + EFFORT[kind][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
 
 
 RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
@@ -226,8 +227,8 @@ def render(r, p, note=None):
 plain = lambda s: re.sub(r"\s*〔[^〕]*〕", "", s)
 
 
-async def write(p, transport=None, key=None, only_notes=False):
-    code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
+async def write(p, transport=None, key=None, only_notes=False, draft=False):
+    dearest = "write" if draft else "review"; code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
     out.mkdir(parents=True, exist_ok=True); old = lambda name, empty: json.loads((out / name).read_text()) if (out / name).exists() else empty
     save = lambda name, x: (out / name).write_text(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, indent=1))
     before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: v[0] for k, v in EFFORT.items()})
@@ -262,7 +263,7 @@ async def write(p, transport=None, key=None, only_notes=False):
                 return x
             answer = None
             while answer is None and tries < CALLS:
-                if spent(OUT) + TOGETHER * CALLS * worst_call() > BUDGET: errors.append(f"{name}: the budget could be passed, not asked"); break
+                if spent(OUT) + TOGETHER * CALLS * worst_call(dearest) > BUDGET: errors.append(f"{name}: the budget could be passed, not asked"); break
                 try:
                     answer = (await agent.run(text)).output
                     if kind is str and calls[-1]["finish"] == "length": answer = None; errors.append(f"{name}: cut off")
@@ -274,16 +275,17 @@ async def write(p, transport=None, key=None, only_notes=False):
             return answer
 
         chapters, noticed, ending, review, left = [], {}, None, None, []
-        notes = [await ask(f"{i + 1}_note", Notes, ("SKILL.md", REFERENCES[i], "annotate.md"), f"{note_material(p, i)}\n\n{note_task(i)}") for i in range(len(CHAPTERS))]
+        notes = [None] * len(CHAPTERS) if draft else [await ask(f"{i + 1}_note", Notes, ("SKILL.md", REFERENCES[i], "annotate.md"), f"{note_material(p, i)}\n\n{note_task(i)}") for i in range(len(CHAPTERS))]
         whole = "\n".join(p["parts"].values()); wrong = [list(dict.fromkeys(n for n, _ in not_in_sheet("\n".join([*(x.text for x in y.notes), *y.summary]), whole))) if y else [] for y in notes]
         save("noted.md", "\n\n".join(noted(p["parts"][k], y) if y else p["parts"][k] for k, y in zip("一二三四五", notes)))
         for i in range(0 if only_notes else len(CHAPTERS)):
-            draft = await ask(f"{i + 1}_write", str, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters, notes[i])}\n\n{task(i, bool(notes[i]), wrong[i])}")
-            if not draft or not draft.strip(): break
-            chapters.append(draft.strip())
+            text = await ask(f"{i + 1}_write", str, ("SKILL.md", REFERENCES[i]), f"{material(p, i, chapters, notes[i])}\n\n{task(i, bool(notes[i]), wrong[i])}")
+            if not text or not text.strip(): break
+            chapters.append(text.strip())
         if len(chapters) == len(CHAPTERS): ending = await ask("6_write", Ending, ("SKILL.md", REFERENCES[5]), f"{material(p, 5, chapters)}\n\n{task(5)}")
         firsts, first_ending = chapters, ending
-        if ending:
+        if ending and draft: noticed = {t: reminders(x, p, i) for i, (t, x) in enumerate(zip(CHAPTERS, chapters))}
+        elif ending:
             noticed = {t: reminders(x, p, i) for i, (t, x) in enumerate(zip(CHAPTERS, chapters))} | {"摘要、结论和主要原因": reminders("\n".join((ending.summary, ending.conclusion, *ending.main_reasons)), p, 5)}
             sheet = "\n\n".join(p["parts"][k] for k in ("开头", *"一二三四五六"))
             review = await ask("review", Review, ("SKILL.md", *REFERENCES, "check.md"), f"以下是资料。\n\n{sheet}\n\n{review_task(all_texts(chapters, ending), ending, noticed)}", lambda x: corrected(firsts, first_ending, x)[2])
@@ -291,7 +293,7 @@ async def write(p, transport=None, key=None, only_notes=False):
     long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
     spent_on = lambda c: {k: c["body"].get("usage", {}).get(k) for k in ("prompt_tokens", "prompt_cache_hit_tokens", "completion_tokens")}
-    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
+    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), draft=draft, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[] if draft else [t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
         note = "；".join(([] if review else ["这份报告没有经过第二遍检查"]) + ([f"第二遍检查提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None
@@ -304,15 +306,15 @@ def spent(folder): return sum(c["cost_usd"] for f in folder.glob("*/calls.json")
 
 async def main(ready, budget, **kw):
     global BUDGET, TOGETHER
-    BUDGET, TOGETHER = budget, len(ready); least = spent(OUT) + TOGETHER * CALLS * worst_call()
-    if least > budget: raise SystemExit(f"the first review alone could bring the run to {least:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
+    BUDGET, TOGETHER = budget, len(ready); least = spent(OUT) + TOGETHER * CALLS * worst_call("write" if kw.get("draft") else "review")
+    if least > budget: raise SystemExit(f"the dearest step alone could bring the run to {least:.2f} dollars, more than the budget of {budget:.2f}; nothing was sent")
     return await asyncio.gather(*(write(p, **kw) for p in ready))
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--notes", action="store_true"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); how = a.add_mutually_exclusive_group(); how.add_argument("--notes", action="store_true"); how.add_argument("--draft", action="store_true"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
-    asyncio.run(main(ready, a.budget, only_notes=a.notes))
+    asyncio.run(main(ready, a.budget, only_notes=a.notes, draft=a.draft))

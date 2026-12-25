@@ -27,7 +27,7 @@ def fix(part, original, revised, warning=""): return dict(part=part, original=or
 plain = lambda text, finish="stop": dict(text=text, finish=finish)
 
 
-def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, **change):
+def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, draft=False, **change):
     """change: the answers of a step in order, by its name with an s in front (s2_write=[...], sreview=[...]); None for an answer that cannot be read, a number for an HTTP error."""
     monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []; queue = {k[1:]: list(v) for k, v in change.items()}
 
@@ -38,7 +38,7 @@ def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, **change):
         x = queue[name].pop(0) if queue.get(name) else {}
         if isinstance(x, int): return httpx.Response(x, json={})
         return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason=(x or {}).get("finish", "stop"), message=dict(role="assistant", content="坏的回答" if x is None else (usual | x)["text"] if "text" in usual else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
-    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
+    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes, draft=draft)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
 
 
 ORDER = [*(f"{i}_note" for i in range(1, 6)), *(f"{i}_write" for i in range(1, 7)), "review"]; ONE, TWO = W.CHAPTERS[:2]
@@ -82,6 +82,11 @@ def test_a_chapter_without_notes_is_still_written_and_named(tmp_path, monkeypatc
 def test_the_notes_can_be_read_before_the_report_is_written(tmp_path, monkeypatch):
     meta, sent, _, out = go(tmp_path, monkeypatch, only_notes=True); assert meta["status"] == "notes" and [n for n, _ in sent] == ORDER[:5] and (out / "noted.md").exists() and not (out / "result.json").exists()
     meta, sent, _, _ = go(tmp_path, monkeypatch); assert meta["status"] == "ok" and [n for n, _ in sent] == ORDER[5:]
+
+
+def test_a_draft_has_neither_notes_nor_a_review(tmp_path, monkeypatch):
+    meta, sent, found, out = go(tmp_path, monkeypatch, draft=True, s1_write=[plain("差 77.7 个百分点〔持仓〕。")]); assert [n for n, _ in sent] == ORDER[5:11] and meta["status"] == "ok" and meta["draft"] and not meta["checked"] and meta["report"] == meta["first_report"]
+    assert "批注" not in said(sent[0][1]).split("资料到这里结束。")[1] and "77.7" in meta["reminders"][ONE][0] and "没有经过第二遍检查" in (out / "report_annotated.md").read_text() and [x["数字"] for x in found["数字问题"]] == ["77.7"] and W.worst_call("write") < W.worst_call()
 
 
 def test_writing_thinks_less_than_the_review(tmp_path, monkeypatch):
