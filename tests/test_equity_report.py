@@ -27,7 +27,7 @@ def fix(part, original, revised, warning=""): return dict(part=part, original=or
 plain = lambda text, finish="stop": dict(text=text, finish=finish)
 
 
-def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, draft=False, chapters_from=None, **change):
+def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, draft=False, chapters_from=None, draft_from=None, **change):
     """change: the answers of a step in order, by its name with an s in front (s2_write=[...], sreview=[...]); None for an answer that cannot be read, a number for an HTTP error."""
     monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []; queue = {k[1:]: list(v) for k, v in change.items()}
 
@@ -38,7 +38,7 @@ def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, dra
         x = queue[name].pop(0) if queue.get(name) else {}
         if isinstance(x, int): return httpx.Response(x, json={})
         return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason=(x or {}).get("finish", "stop"), message=dict(role="assistant", content="坏的回答" if x is None else (usual | x)["text"] if "text" in usual else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
-    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes, no_notes=no_notes, draft=draft, chapters_from=chapters_from)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
+    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes, no_notes=no_notes, draft=draft, chapters_from=chapters_from, draft_from=draft_from)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
 
 
 ORDER = [*(f"{i}_note" for i in range(1, 6)), *(f"{i}_write" for i in range(1, 7)), "review"]; ONE, TWO = W.CHAPTERS[:2]
@@ -234,6 +234,12 @@ def test_minimax_has_its_own_address_price_and_thinking(tmp_path, monkeypatch):
     go(tmp_path / "a", monkeypatch, no_notes=True); monkeypatch.setattr(W, "MODEL", "MiniMax-M4"); meta, sent, _, _ = go(tmp_path / "b", monkeypatch, no_notes=True, chapters_from="a"); ending, review = sent[0][1], sent[1][1]
     assert meta["checked"] and ending["model"] == "MiniMax-M4" and ending["thinking"] == {"type": "enabled"} and (ending["reasoning_effort"], review["reasoning_effort"]) == ("high", "max") and "96000" in json.dumps(review) and "api.minimax.io" in str(W.connect("MiniMax-M4", None, "x").client.base_url)
     assert W.cost("MiniMax-M4", dict(prompt_tokens=1_000_000, completion_tokens=100_000), W.dt.datetime(2026, 12, 22, 2)) == pytest.approx(0.80 + 0.31)
+
+
+def test_one_model_can_review_what_another_wrote(tmp_path, monkeypatch):
+    go(tmp_path / "a", monkeypatch, no_notes=True, s6_write=[dict(conclusion="第一次写的结论。")], sreview=[dict(corrections=[fix("结论", "第一次写的结论。", "别的结论。")])]); monkeypatch.setattr(W, "MODEL", "gpt-6.2-sol")
+    meta, sent, _, _ = go(tmp_path / "b", monkeypatch, no_notes=True, draft_from="a", sreview=[dict(corrections=[fix("结论", "第一次写的结论。", "Sol 改过的结论。")])])
+    assert [n for n, _ in sent] == ["review"] and sent[0][1]["model"] == "gpt-6.2-sol" and "第一次写的结论。" in said(sent[0][1]) and meta["report"]["conclusion"] == "Sol 改过的结论。" and meta["first_report"]["conclusion"] == "第一次写的结论。" and (meta["draft_from"], meta["chapters_model"]) == ("a", "deepseek-flash")
 
 
 def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):

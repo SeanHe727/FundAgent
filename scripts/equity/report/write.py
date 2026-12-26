@@ -1,6 +1,6 @@
 """Write one report per fund with DeepSeek, OpenAI or MiniMax, chapter by chapter, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --no-notes | --draft] [--chapters-from RUN] [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --no-notes | --draft] [--chapters-from RUN | --draft-from RUN] [--settle] CODE [...]
 
 First the model reads the whole sheet once for each of the five chapters and writes notes on it: one after a passage where there is something
 to say, and a few lines for the chapter. The program puts them, marked as notes, into a copy of that part; the sheet itself stays word for
@@ -14,6 +14,7 @@ With --notes only the notes are written; the same command without it goes on fro
 chapters are written from the sheet alone and then reviewed. With --draft the chapters and the ending are written
 from the sheet alone, without notes and without the review.
 With --chapters-from the five chapters are taken as first written in an earlier run on the same data, and only the ending and the review are asked for.
+With --draft-from the ending is taken too, so that only the review is asked for, for example from another model.
 Keeps everything in data/equity/runs/RUN/CODE/ and never overwrites a report; a run that stopped halfway goes on from the last finished
 step. No step starts when it could take the run past the budget. The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
@@ -231,18 +232,18 @@ def render(r, p, note=None):
 plain = lambda s: re.sub(r"\s*〔[^〕]*〕", "", s)
 
 
-async def write(p, transport=None, key=None, only_notes=False, no_notes=False, draft=False, chapters_from=None):
-    dearest = "write" if draft else "review"; code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
+async def write(p, transport=None, key=None, only_notes=False, no_notes=False, draft=False, chapters_from=None, draft_from=None):
+    source = chapters_from or draft_from; dearest = "write" if draft else "review"; code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
     out.mkdir(parents=True, exist_ok=True); old = lambda name, empty: json.loads((out / name).read_text()) if (out / name).exists() else empty
     save = lambda name, x: (out / name).write_text(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, indent=1))
-    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: effort(k)[0] for k in EFFORT}) | ({"chapters_from": chapters_from} if chapters_from else {})
-    if chapters_from:
-        src = OUT.parent / chapters_from / code; was = json.loads((src / "started.json").read_text()); before["chapters_model"] = was["model"]
-        assert was["input"] == before["input"], f"{code}: the chapters in {chapters_from} were written from other data"
+    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: effort(k)[0] for k in EFFORT}) | ({"draft_from" if draft_from else "chapters_from": source} if source else {})
+    if source:
+        src = OUT.parent / source / code; was = json.loads((src / "started.json").read_text()); before["chapters_model"] = was["model"]
+        assert was["input"] == before["input"], f"{code}: the chapters in {source} were written from other data"
     assert old("started.json", before) == before, f"{code}: a run started with another model, effort, input or skill cannot go on"
-    if chapters_from and not (out / "steps.json").exists():
-        made = json.loads((src / "steps.json").read_text()); names = [f"{i + 1}_write" for i in range(len(CHAPTERS))]
-        assert all(made.get(n) for n in names), f"{code}: not all chapters are finished in {chapters_from}"
+    if source and not (out / "steps.json").exists():
+        made = json.loads((src / "steps.json").read_text()); names = [f"{i + 1}_write" for i in range(len(CHAPTERS) + bool(draft_from))]
+        assert all(made.get(n) for n in names), f"{code}: not all chapters are finished in {source}"
         save("steps.json", {n: made[n] for n in names})
     save("started.json", before); save("input.txt", p["text"]); save("parts.json", p["parts"]); save("skill.txt", skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md")); save("flags_by_code.json", p["flags"])
     calls, steps, errors, now, tries = old("calls.json", []), old("steps.json", {}), [], "", 0
@@ -286,7 +287,7 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
             return answer
 
         chapters, noticed, ending, review, left = [], {}, None, None, []
-        notes = [None] * len(CHAPTERS) if draft or no_notes or chapters_from else [await ask(f"{i + 1}_note", Notes, ("SKILL.md", REFERENCES[i], "annotate.md"), f"{note_material(p, i)}\n\n{note_task(i)}") for i in range(len(CHAPTERS))]
+        notes = [None] * len(CHAPTERS) if draft or no_notes or source else [await ask(f"{i + 1}_note", Notes, ("SKILL.md", REFERENCES[i], "annotate.md"), f"{note_material(p, i)}\n\n{note_task(i)}") for i in range(len(CHAPTERS))]
         whole = "\n".join(p["parts"].values()); wrong = [list(dict.fromkeys(n for n, _ in not_in_sheet("\n".join([*(x.text for x in y.notes), *y.summary]), whole))) if y else [] for y in notes]
         save("noted.md", "\n\n".join(noted(p["parts"][k], y) if y else p["parts"][k] for k, y in zip("一二三四五", notes)))
         for i in range(0 if only_notes else len(CHAPTERS)):
@@ -304,7 +305,7 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
     long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
     spent_on = lambda c: (lambda u: dict(prompt_tokens=u.get("prompt_tokens"), prompt_cache_hit_tokens=cached(u), completion_tokens=u.get("completion_tokens")))(c["body"].get("usage", {}))
-    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), draft=draft, chapters_from=chapters_from, chapters_model=before.get("chapters_model", MODEL), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[] if draft or no_notes or chapters_from else [t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
+    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), draft=draft, chapters_from=chapters_from, draft_from=draft_from, chapters_model=before.get("chapters_model", MODEL), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[] if draft or no_notes or source else [t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
         note = "；".join(([] if review else ["这份报告没有经过第二遍检查"]) + ([f"第二遍检查提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None
@@ -323,10 +324,10 @@ async def main(ready, budget, **kw):
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); how = a.add_mutually_exclusive_group(); how.add_argument("--notes", action="store_true"); how.add_argument("--no-notes", action="store_true"); how.add_argument("--draft", action="store_true"); a.add_argument("--chapters-from"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); how = a.add_mutually_exclusive_group(); how.add_argument("--notes", action="store_true"); how.add_argument("--no-notes", action="store_true"); how.add_argument("--draft", action="store_true"); old = a.add_mutually_exclusive_group(); old.add_argument("--chapters-from"); old.add_argument("--draft-from"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
-    done = asyncio.run(main(ready, a.budget, only_notes=a.notes, no_notes=a.no_notes, draft=a.draft, chapters_from=a.chapters_from))
+    done = asyncio.run(main(ready, a.budget, only_notes=a.notes, no_notes=a.no_notes, draft=a.draft, chapters_from=a.chapters_from, draft_from=a.draft_from))
     if failed := [m["code"] for m in done if m["status"] == "failed"]: raise SystemExit(f"no report for {failed}")
