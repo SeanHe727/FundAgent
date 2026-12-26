@@ -71,3 +71,17 @@ def test_quarterly_trading_drifts_in_between_and_a_buffer_keeps_what_is_still_go
 def test_monthly_rule_agrees_with_the_first_round():
     from screener.rebalance import hold
     g = np.random.default_rng(1); R = pd.DataFrame(g.normal(0, .05, (20, 30)), index=MONTHS[:20], columns=[str(i) for i in range(30)]); s = pd.DataFrame(g.random((19, 30)), index=R.index[:19], columns=R.columns); a, _ = hold(s, R, k=5); b, _ = Q.run(W.top(s, 5), R); assert np.allclose(a, b)
+
+
+def test_windows_do_not_look_ahead_and_even_grades_find_a_planted_signal(world):
+    from screener import task as T
+    R, I = world; full, cut = T.window(R, I, 6), T.window(R.iloc[:40], I.iloc[:40], 6)
+    for k in full: pd.testing.assert_series_equal(full[k].iloc[39], cut[k].iloc[39], check_names=False, obj=k)
+    X, pct, ok = table(R, I); g = np.random.default_rng(5); seen = X["r6x1"].unstack().reindex(columns=pct.columns); planted = (seen + pd.DataFrame(g.normal(0, .3, seen.shape), index=seen.index, columns=seen.columns)).where(pct.reindex(seen.index).notna()).rank(axis=1, pct=True)
+    assert W.hits(W.top(W.walk(T.LABELS["四档 每25%"], X, planted, list(MONTHS), MONTHS[45], MONTHS[54], 3), 40), planted, .5).mean() > .75
+
+
+def test_pool_keeps_a_fund_until_it_falls_out_of_the_wider_list():
+    from screener.pool import pool, new_names
+    s = pd.DataFrame([[5, 4, 3, 2, 1], [4, 2.5, 5, 3, 1], [1, 2, 5, 4, 3]], index=MONTHS[:3], columns=list("abcde"), dtype=float); M = pool(s, 2, 3)
+    assert [set(M.columns[r]) for r in M.values] == [{"a", "c"} if i == 1 else {"a", "b"} if i == 0 else {"c", "d"} for i in range(3)] and new_names(M) == 1
