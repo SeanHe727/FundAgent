@@ -94,3 +94,14 @@ def test_goals_look_only_where_they_should(world):
     r = pd.DataFrame({"a": [0, .1, -.2, .05, -.1]}, index=MONTHS[:5]); m = pd.Series([0, .1, -.1, .1, -.1], index=r.index); L = np.log1p(r)
     assert abs(N.fall(L, 4).a.iloc[0] - (.8 * 1.05 * .9 - 1)) < 1e-9 and N.fall(L, 4).a.iloc[1:].isna().all()
     assert abs(N.capture(L, m, 4, True).a.iloc[0] - (0 - .05) / 2) < 1e-9 and abs(N.capture(L, m, 4, False).a.iloc[0] - (-.1 + 0) / 2) < 1e-9
+
+
+def test_daily_features_do_not_look_ahead_and_falls_are_measured_forward():
+    from screener import daily as Y
+    g = np.random.default_rng(3); days = pd.bdate_range("2018-01-01", periods=560); m = pd.Series(g.normal(0, .01, 560), index=days); D = pd.DataFrame(m.values[:, None] * [1, .5, 1.5] + g.normal(0, .004, (560, 3)), index=days, columns=list("abc")); ends = list(pd.Series(days, index=days.to_period("M")).groupby(level=0).max())[:-1]
+    full, cut = Y.look(D, m, ends), Y.look(D[:ends[15]], m[:ends[15]], ends[:16])
+    for k in full: pd.testing.assert_series_equal(full[k].loc[ends[15]], cut[k].loc[ends[15]], check_names=False, obj=k)
+    assert (full["d_beta"].loc[ends[15]] - [1, .5, 1.5]).abs().max() < .1
+    z = D * 0; z.loc[ends[5]:, "a"] = 0; inside = days[days.searchsorted(ends[5]) + 3]; z.loc[inside, "a"] = -.2; f = Y.fall(z, ends, 2)
+    assert abs(f.a[ends[5]] + .2) < 1e-9 and abs(f.a[ends[4]] + .2) < 1e-9 and f.a[ends[6]] == 0 and f.a[ends[3]] == 0 and f.iloc[-2:].isna().all().all()
+    w = pd.DataFrame(False, index=ends, columns=list("abc")); w.loc[ends[14], "b"] = True; assert Y.look(D, m, ends, w)["d_vol"].loc[ends[15]].isna().tolist() == [False, True, False]
