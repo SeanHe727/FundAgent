@@ -59,3 +59,15 @@ def test_accumulated_nav_that_moves_faster_after_a_split_is_not_a_dividend():
     g = np.random.default_rng(2); d = pd.date_range("2020-01-01", periods=80); u = (1 + pd.Series(g.normal(0, .01, 80), index=d)).cumprod().round(4); true = u.pct_change().iloc[1:]; acc = 5 + 3.66 * u
     r, bad = P.total_return(pd.DataFrame({"unit": u, "acc": acc})); assert np.allclose(r, true, atol=1e-6) and bad == 0
     paid = u.copy(); paid.iloc[40:] -= .1; r, _ = P.total_return(pd.DataFrame({"unit": paid, "acc": acc})); assert r.iloc[39] == pytest.approx(true.iloc[39], abs=.002)
+
+
+def test_quarterly_trading_drifts_in_between_and_a_buffer_keeps_what_is_still_good():
+    from screener.rebalance import hold
+    R = pd.DataFrame(0.0, index=MONTHS[:5], columns=list("abcd")); R.iloc[1, 0] = 1.0; s = pd.DataFrame([[4, 3, 2, 1], [1, 2, 3, 4], [1, 2, 3, 4], [1, 4, 3, 2]], index=MONTHS[:4], columns=list("abcd"), dtype=float)
+    net, turn = hold(s, R, k=2, every=3); assert net.iloc[0] == pytest.approx((1 - .0015) * 1.5 - 1) and turn.iloc[1] == turn.iloc[2] == 0 and turn.iloc[3] == pytest.approx(2 / 3 + 0)
+    _, t = hold(s, R, k=2, every=1, leave=3); assert t.iloc[1] == pytest.approx(2 / 3) and t.iloc[2] == 0
+
+
+def test_monthly_rule_agrees_with_the_first_round():
+    from screener.rebalance import hold
+    g = np.random.default_rng(1); R = pd.DataFrame(g.normal(0, .05, (20, 30)), index=MONTHS[:20], columns=[str(i) for i in range(30)]); s = pd.DataFrame(g.random((19, 30)), index=R.index[:19], columns=R.columns); a, _ = hold(s, R, k=5); b, _ = Q.run(W.top(s, 5), R); assert np.allclose(a, b)
