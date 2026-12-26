@@ -80,6 +80,13 @@ def test_missing_key(tmp_path, monkeypatch):
     with pytest.raises(config.MissingKey): config.deepseek_api_key(tmp_path / ".env")
 
 
+def test_the_two_keys_are_kept_apart(tmp_path, monkeypatch):
+    f = tmp_path / ".env"; f.write_text(f"DEEPSEEK_API_KEY=other\nOPENAI_API_KEY={FAKE}\n"); [monkeypatch.delenv(n, raising=False) for n in (config.NAME, config.OPENAI)]
+    assert config.openai_api_key(f).get_secret_value() == FAKE and config.deepseek_api_key(f).get_secret_value() == "other"
+    f.write_text("DEEPSEEK_API_KEY=other\n")
+    with pytest.raises(config.MissingKey, match="OPENAI_API_KEY"): config.openai_api_key(f)
+
+
 def test_env_file_is_ignored_by_git(): assert ".env" in (ROOT / ".gitignore").read_text().splitlines()
 
 

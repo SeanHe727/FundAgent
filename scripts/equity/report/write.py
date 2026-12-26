@@ -1,4 +1,4 @@
-"""Write one report per fund with DeepSeek, chapter by chapter, from frozen data only.
+"""Write one report per fund with DeepSeek or OpenAI, chapter by chapter, from frozen data only.
 
     write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --no-notes | --draft] [--chapters-from RUN] [--settle] CODE [...]
 
@@ -20,27 +20,28 @@ import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, ti
 from pathlib import Path
 from typing import Literal
 ROOT = Path(__file__).resolve().parents[3]; sys.path.insert(0, str(ROOT)); sys.path.insert(0, str(Path(__file__).resolve().parent))
-from investment_agent.model_client import BASE_URL, PRICES, SETTINGS, cost, deepseek_api_key, is_peak, httpx, AsyncOpenAI, Agent, PromptedOutput, UnexpectedModelBehavior, ModelRetry, OpenAIChatModel, DeepSeekProvider
+from investment_agent.model_client import OPENAI, OPENAI_SETTINGS, PRICES, SETTINGS, cached, connect, cost, peak_price, httpx, Agent, PromptedOutput, UnexpectedModelBehavior, ModelRetry, OpenAIChatModel
 from pydantic import BaseModel, Field
 from check import not_in_sheet
 
 MODEL, RUNS, SKILL = "deepseek-flash", ROOT / "data/equity/runs", ROOT / "skills/fund_analyst"; OUT = RUNS
 CALLS = 2      # calls allowed in each step
 EFFORT = {"write": ("high", 32_000), "review": ("max", 96_000)}      # how hard the model thinks, and the longest answer allowed; thinking counts as output
-SETTING = {**SETTINGS, "timeout": 1800}
+OPENAI_EFFORT = {"write": ("high", 32_000), "review": ("xhigh", 48_000)}      # this interface may refuse "max"; OpenAI's models need far fewer words to think, and each costs more
 BUDGET, TOGETHER = float("inf"), 1      # dollars for the run, and how many funds are written at the same time
 CHAPTERS = ("一、它持有什么", "二、业绩怎么样", "三、承担了什么风险", "四、谁在管理", "五、成本有多高")
 LENGTH = (1000, 900, 600, 500, 150, 350)      # characters suggested for each chapter and for the conclusion
 LIMIT = (1300, 1200, 800, 650, 200, 450)      # beyond this a chapter is only marked as long; nothing is cut
 
 
-def setting(kind): return {**SETTING, "openai_reasoning_effort": EFFORT[kind][0], "max_tokens": EFFORT[kind][1]}
+def effort(kind): return (OPENAI_EFFORT if MODEL in OPENAI else EFFORT)[kind]
+def setting(kind): return {**(OPENAI_SETTINGS if MODEL in OPENAI else SETTINGS), "timeout": 1800, "openai_reasoning_effort": effort(kind)[0], "max_tokens": effort(kind)[1]}
 
 
 def worst_call(kind="review"):
     """Dollars for the dearest call of this kind: a longer input than any so far and the longest answer allowed, at the peak price if the next hour touches it."""
-    t = dt.datetime.now(dt.timezone.utc); peak = is_peak(t) or is_peak(t + dt.timedelta(hours=1))
-    return (60_000 * PRICES[MODEL][1] + EFFORT[kind][1] * PRICES[MODEL][2]) / 1e6 * (2 if peak else 1)
+    t = dt.datetime.now(dt.timezone.utc)
+    return (60_000 * PRICES[MODEL][1] + effort(kind)[1] * PRICES[MODEL][2]) / 1e6 * max(peak_price(MODEL, t), peak_price(MODEL, t + dt.timedelta(hours=1)))
 
 
 RATINGS = Literal["值得考虑", "观察", "不建议", "证据不足"]
@@ -234,11 +235,13 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
     dearest = "write" if draft else "review"; code = p["code"]; out = OUT / code; assert not (out / "result.json").exists(), f"{code} already has a report"; assert p.get("parts"), f"{code}: this version of the data has no fund sheet"
     out.mkdir(parents=True, exist_ok=True); old = lambda name, empty: json.loads((out / name).read_text()) if (out / name).exists() else empty
     save = lambda name, x: (out / name).write_text(x if isinstance(x, str) else json.dumps(x, ensure_ascii=False, indent=1))
-    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: v[0] for k, v in EFFORT.items()}) | ({"chapters_from": chapters_from} if chapters_from else {})
+    before = dict(model=MODEL, input=hashlib.sha256(p["text"].encode()).hexdigest(), skill=hashlib.sha256(skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md").encode()).hexdigest(), effort={k: effort(k)[0] for k in EFFORT}) | ({"chapters_from": chapters_from} if chapters_from else {})
+    if chapters_from:
+        src = OUT.parent / chapters_from / code; was = json.loads((src / "started.json").read_text()); before["chapters_model"] = was["model"]
+        assert was["input"] == before["input"], f"{code}: the chapters in {chapters_from} were written from other data"
     assert old("started.json", before) == before, f"{code}: a run started with another model, effort, input or skill cannot go on"
     if chapters_from and not (out / "steps.json").exists():
-        src = OUT.parent / chapters_from / code; was, made = (json.loads((src / n).read_text()) for n in ("started.json", "steps.json")); names = [f"{i + 1}_write" for i in range(len(CHAPTERS))]
-        assert was["input"] == before["input"] and was["model"] == MODEL, f"{code}: the chapters in {chapters_from} were written from other data or by another model"
+        made = json.loads((src / "steps.json").read_text()); names = [f"{i + 1}_write" for i in range(len(CHAPTERS))]
         assert all(made.get(n) for n in names), f"{code}: not all chapters are finished in {chapters_from}"
         save("steps.json", {n: made[n] for n in names})
     save("started.json", before); save("input.txt", p["text"]); save("parts.json", p["parts"]); save("skill.txt", skill_text("SKILL.md", *REFERENCES, "annotate.md", "check.md")); save("flags_by_code.json", p["flags"])
@@ -253,15 +256,15 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
         calls.append(dict(step=now, at=t.isoformat(), status=response.status_code, body=body, finish=body["choices"][0]["finish_reason"] if ok else None, cost_usd=cost(MODEL, body["usage"], t) if ok else 0)); save("calls.json", calls)
 
     began = time.monotonic()
-    async with httpx.AsyncClient(transport=transport, event_hooks={"request": [count], "response": [keep]}, timeout=SETTING["timeout"]) as http:
-        client = AsyncOpenAI(api_key=key or deepseek_api_key().get_secret_value(), base_url=BASE_URL, http_client=http, max_retries=0)
+    async with httpx.AsyncClient(transport=transport, event_hooks={"request": [count], "response": [keep]}, timeout=1800) as http:
+        provider = connect(MODEL, http, key)
 
         async def ask(name, kind, files, text, lost=None):
             """One step: the answer, or None after CALLS tries. lost(answer) gives the sentences to be corrected that are not in the text."""
             nonlocal now, tries
             if name in steps: return steps[name] if kind is str else kind.model_validate(steps[name])
             now, tries, last = name, 0, None; system = rules(kind, *files); (out / "prompts").mkdir(exist_ok=True); save(f"prompts/{name}.txt", f"{system}\n\n========\n\n{text}")
-            agent = Agent(OpenAIChatModel(MODEL, provider=DeepSeekProvider(openai_client=client)), output_type=str if kind is str else PromptedOutput(kind, template=False), instructions=system, model_settings=setting("review" if name == "review" else "write"), retries=1 if lost else 0)
+            agent = Agent(OpenAIChatModel(MODEL, provider=provider), output_type=str if kind is str else PromptedOutput(kind, template=False), instructions=system, model_settings=setting("review" if name == "review" else "write"), retries=1 if lost else 0)
 
             @agent.output_validator
             def fits(x):
@@ -300,8 +303,8 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
             if review: chapters, ending, left = corrected(chapters, ending, review)
     long = too_long([*chapters, ending.conclusion]) if ending else []
     report, first = (assemble(p, chapters, ending), assemble(p, firsts, first_ending)) if ending else (None, None)
-    spent_on = lambda c: {k: c["body"].get("usage", {}).get(k) for k in ("prompt_tokens", "prompt_cache_hit_tokens", "completion_tokens")}
-    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), draft=draft, chapters_from=chapters_from, run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[] if draft or no_notes or chapters_from else [t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
+    spent_on = lambda c: (lambda u: dict(prompt_tokens=u.get("prompt_tokens"), prompt_cache_hit_tokens=cached(u), completion_tokens=u.get("completion_tokens")))(c["body"].get("usage", {}))
+    meta = dict(status="ok" if report else "notes" if only_notes else "failed", checked=bool(review), draft=draft, chapters_from=chapters_from, chapters_model=before.get("chapters_model", MODEL), run=out.parent.name, data=p.get("data"), group=p.get("group"), program=p.get("program"), code=code, name=p["name"], as_of=p["day"], model=MODEL, skill=SKILL.name, skill_sha256=before["skill"], model_settings={k: setting(k) for k in EFFORT}, input_chars={k: len(v) for k, v in p["parts"].items()}, input_changes=p["changes"], errors=errors, calls=[dict(step=c["step"], finish=c["finish"], cost_usd=c["cost_usd"], **spent_on(c)) for c in calls], cost_usd=round(sum(c["cost_usd"] for c in calls), 5), seconds=round(time.monotonic() - began, 1), returned_model=sorted({c["body"].get("model", "") for c in calls}), first_rating=first_ending and first_ending.rating, corrections=len(review.corrections) if review else None, to_look_at=to_look_at(first_ending, review, left) if review else [], not_applied=[c.model_dump() for c in left], over_length=long, reminders=noticed, without_notes=[] if draft or no_notes or chapters_from else [t for t, y in zip(CHAPTERS, notes) if not y], numbers_only_in_notes={t: w for t, w in zip(CHAPTERS, wrong) if w}, report=report, first_report=first)
     save("result.json" if report else "stopped.json", meta)      # without a report the finished steps are kept, and the same command goes on from there
     if report:
         note = "；".join(([] if review else ["这份报告没有经过第二遍检查"]) + ([f"第二遍检查提出的修改里，有 {len(left)} 处没能放进报告，见 result.json"] if left else []) + (["超过建议的上限：" + "，".join(long)] if long else [])) or None
@@ -325,4 +328,5 @@ if __name__ == "__main__":
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
     OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
-    asyncio.run(main(ready, a.budget, only_notes=a.notes, no_notes=a.no_notes, draft=a.draft, chapters_from=a.chapters_from))
+    done = asyncio.run(main(ready, a.budget, only_notes=a.notes, no_notes=a.no_notes, draft=a.draft, chapters_from=a.chapters_from))
+    if failed := [m["code"] for m in done if m["status"] == "failed"]: raise SystemExit(f"no report for {failed}")

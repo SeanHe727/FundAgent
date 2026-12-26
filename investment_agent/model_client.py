@@ -11,14 +11,20 @@ from openai import AsyncOpenAI
 from pydantic_ai import Agent, ModelRetry, PromptedOutput, UnexpectedModelBehavior, capture_run_messages
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.deepseek import DeepSeekProvider
+from pydantic_ai.providers.openai import OpenAIProvider
 
-from .config import deepseek_api_key
+from .config import deepseek_api_key, openai_api_key
 from .fund_analyst_draft import MAX_RETRIES, PROMPT_VERSION, FundAnalysis, FundPacket, check, prompt, render_report
 
 BASE_URL = "https://api.deepseek.com"
 SETTINGS = OpenAIChatModelSettings(max_tokens=32000, timeout=600, openai_reasoning_effort="high", framing_announcement="never", extra_body={"thinking": {"type": "enabled"}})     # temperature has no effect while thinking; "never": the framework's own note would go in front of a correction request and make the provider's prompt cache miss
 # US dollars per million tokens (cache hit, cache miss, output) off-peak; peak is double. api-docs.deepseek.com/quick_start/pricing, read 2026-12-24
 PRICES = {"deepseek-v4-pro": (0.022, 0.66, 1.98), "deepseek-flash": (0.003, 0.15, 0.6)}
+# OpenAI has one price all day. Input that was not in its cache is counted at the price for writing it there, the highest it can cost. developers.openai.com/api/docs/models/gpt-6.2-sol, read 2026-12-26
+OPENAI = {"gpt-6.2-sol": (0.10, 2.50, 10.0)}
+PRICES |= OPENAI
+# "store": the provider is asked not to keep the answers
+OPENAI_SETTINGS = OpenAIChatModelSettings(max_tokens=32000, timeout=600, openai_reasoning_effort="high", framing_announcement="never", openai_store=False)
 
 
 def is_peak(t):
@@ -26,9 +32,23 @@ def is_peak(t):
     return t.weekday() < 5 and (1 <= t.hour < 4 or 6 <= t.hour < 10)
 
 
+def peak_price(model, when): return 2 if model not in OPENAI and is_peak(when) else 1
+
+
+def cached(usage):
+    """Input tokens read from the provider's cache; DeepSeek and OpenAI name them differently."""
+    return usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens") or 0
+
+
 def cost(model, usage, when):
-    hit, miss, out = PRICES[model]; h = usage.get("prompt_cache_hit_tokens", 0); m = usage.get("prompt_cache_miss_tokens", usage["prompt_tokens"] - h)
-    return (h * hit + m * miss + usage["completion_tokens"] * out) / 1e6 * (2 if is_peak(when) else 1)
+    hit, miss, out = PRICES[model]; h = cached(usage); m = usage.get("prompt_cache_miss_tokens", usage["prompt_tokens"] - h)
+    return (h * hit + m * miss + usage["completion_tokens"] * out) / 1e6 * peak_price(model, when)
+
+
+def connect(model, http, key=None):
+    """The provider of this model, with its own address and key. No hidden retries."""
+    if model in OPENAI: return OpenAIProvider(openai_client=AsyncOpenAI(api_key=key or openai_api_key().get_secret_value(), base_url="https://api.openai.com/v1", http_client=http, max_retries=0))
+    return DeepSeekProvider(openai_client=AsyncOpenAI(api_key=key or deepseek_api_key().get_secret_value(), base_url=BASE_URL, http_client=http, max_retries=0))
 
 
 async def analyse_fund(packet: FundPacket, model="deepseek-v4-pro", api_key=None, transport=None) -> dict:

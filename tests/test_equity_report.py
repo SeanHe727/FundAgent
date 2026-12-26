@@ -217,6 +217,19 @@ def test_the_model_can_be_changed(tmp_path, monkeypatch):
     assert first["model"] == meta["model"] == "deepseek-v4-pro" and first["thinking"] == {"type": "enabled"} and W.worst_call() > 2 * cheap
 
 
+def test_openai_can_write_the_ending_for_chapters_of_deepseek(tmp_path, monkeypatch):
+    go(tmp_path / "a", monkeypatch, no_notes=True); monkeypatch.setattr(W, "MODEL", "gpt-6.2-sol"); meta, sent, _, out = go(tmp_path / "b", monkeypatch, no_notes=True, chapters_from="a", sreview=[500, 500]); ending, review = sent[0][1], sent[1][1]
+    assert [n for n, _ in sent] == ["6_write", "review", "review"] and not meta["checked"] and meta["model"] == "gpt-6.2-sol" and meta["chapters_model"] == "deepseek-flash" and "thinking" not in ending and ending["store"] is False
+    assert (ending["reasoning_effort"], ending["max_completion_tokens"]) == ("high", 32_000) and (review["reasoning_effort"], review["max_completion_tokens"]) == ("xhigh", 48_000) and 1.2 < 2 * W.worst_call() < 1.3
+    (out / "result.json").unlink(); assert go(tmp_path / "b", monkeypatch, no_notes=True, chapters_from="a")[0]["checked"]      # a run that stopped halfway can go on
+
+
+def test_openai_has_its_own_address_and_one_price_all_day():
+    at = lambda h: W.dt.datetime(2026, 12, 22, h); u = dict(prompt_tokens=1_000_000, prompt_tokens_details=dict(cached_tokens=400_000), completion_tokens=100_000)
+    assert W.cost("gpt-6.2-sol", u, at(2)) == W.cost("gpt-6.2-sol", u, at(5)) == pytest.approx(0.4 * 0.10 + 0.6 * 2.50 + 0.1 * 10) and W.cost("deepseek-flash", u, at(2)) == 2 * W.cost("deepseek-flash", u, at(5))
+    assert "api.openai.com" in str(W.connect("gpt-6.2-sol", None, "x").base_url) and "api.deepseek.com" in str(W.connect("deepseek-flash", None, "x").base_url)
+
+
 def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):
     long = "这一句很长，" * 300; meta, sent, found, out = go(tmp_path, monkeypatch, s1_write=[plain(long)]); assert "超过上限" not in said(sent[-1][1]).split("资料到这里结束。")[1]
     assert meta["report"]["chapter1"] == long and meta["over_length"] == [f"它持有什么 {W.size(long):,} 字，上限 {W.LIMIT[0]:,} 字"] and "超过建议的上限：它持有什么" in (out / "report_annotated.md").read_text()
