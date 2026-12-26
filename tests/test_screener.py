@@ -120,6 +120,8 @@ def test_dropout_changes_at_most_that_many_and_only_for_better_funds():
     g = np.random.default_rng(1); c = [f"{i:02d}" for i in range(30)]; R = pd.DataFrame(0.0, index=MONTHS[:12], columns=c); s = pd.DataFrame(g.random((11, 30)), index=R.index[:11], columns=c)
     _, t = hold(s, R, k=10, drop=3); assert t.iloc[1:].max() <= .3 + 1e-9 and t.iloc[1:].min() > 0
     same = pd.DataFrame([s.iloc[0]] * 11, index=s.index); assert hold(same, R, k=10, drop=3)[1].iloc[1:].abs().max() < 1e-12
+    gone = s.copy(); gone.iloc[1:, :12] = np.nan; R2 = R.copy(); R2.iloc[2] = np.arange(30) / 10; a = hold(gone, R2, k=10, drop=3)[0]; first = set(s.columns[W.top(s, 10).iloc[0]]); out = sorted(c for c in first if int(c) < 12); assert len(out) > 3          # funds without a score leave in the order of their codes, last first, so a run can be repeated
+    kept = [c for c in first if c not in out[-3:]]; new = list(gone.iloc[1].sort_values(ascending=False).index.drop(list(first), errors='ignore')[:3]); assert a.iloc[1] == pytest.approx(R2.iloc[2][kept + new].mean(), abs=8e-3)
     _, both = hold(s, R, k=10, drop=3, leave=20); assert (both <= t + .31).all() and both.sum() < t.sum()
 
 

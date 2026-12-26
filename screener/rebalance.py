@@ -16,7 +16,7 @@ def hold(score, R, k=100, every=1, offset=0, leave=None, drop=None, buy=.0015, s
             rank = score.loc[t].rank(ascending=False, method="first").dropna(); best = rank.sort_values().index
             if (leave is None and drop is None) or not len(w): new = pd.Series(1 / k, index=best[:k])
             else:
-                held = set(w.index); poor = held if drop is None else set(sorted(list(held) + [c for c in best if c not in held][:drop + k - len(held)], key=lambda c: rank.get(c, np.inf))[-drop:])
+                held = set(w.index); poor = held if drop is None else set(sorted(list(held) + [c for c in best if c not in held][:drop + k - len(held)], key=lambda c: (rank.get(c, np.inf), c))[-drop:])
                 keep = w[[c for c in w.index if c not in poor or (leave is not None and rank.get(c, np.inf) <= leave)]]; add = [c for c in best if c not in keep.index][:k - len(keep)]; new = pd.concat([keep, pd.Series((1 - keep.sum()) / max(1, len(add)), index=add)]); new = new / new.sum()
             d = new.sub(w, fill_value=0); bought, sold = d.clip(lower=0).sum(), -d.clip(upper=0).sum() if len(w) else 0.0; w = new
         g = R.loc[months[i + 1]].reindex(w.index).fillna(0); total = (w * g).sum(); net[months[i + 1]] = (1 - buy * bought - sell * sold) * (1 + total) - 1; turn[months[i + 1]] = sold; w = w * (1 + g); w = w / w.sum()

@@ -15,3 +15,13 @@ Mac 上 LightGBM 缺少 `libomp`，借用 scikit-learn 自带的那一份：给 
 在仓库根目录，用 `screener/.venv/bin/python -m` 依次运行：`screener.sources bulk`，`screener.sources closed`，`screener.panel`，`screener.compare tune`，`screener.compare score 3 1 6`，`screener.compare report`。测试是 `pytest tests/test_screener.py`。
 
 `compare.py` 载入数据时截掉 2025-11-30 之后的部分，留作最后一次检验。需要本地已有 `data/tables/all_names.csv` 和 `data/universe/rating_seen.csv`。
+
+## 用 Qlib 核对
+
+Qlib 装在单独的环境里：`uv venv --python 3.12 data/screener/qlib_env`，再 `uv pip install --python data/screener/qlib_env/bin/python -r screener/requirements.qlib.lock.txt`。LightGBM 的 `libomp` 处理方法同上。
+
+1. `screener/.venv/bin/python -m screener.qlib_export` 把月度和每日数据转成 Qlib 的格式。
+2. `data/screener/qlib_env/bin/python screener/qlib_train.py 收益3`（以及 `回撤3`）用 Qlib 训练，预测和我们的逐位相同。
+3. `data/screener/qlib_env/bin/python screener/qlib_backtest.py month 名单`（或 `daily`）用 Qlib 的换仓和回测。名单是 `data/screener/qlib/scores/` 里的分数文件。
+
+用在基金上要注意三点：Qlib 的中国市场默认设置把一期涨跌 9.5% 以上的当成涨跌停，不买也不卖，要设 `limit_threshold=None`；没有 `day_future.txt` 时，滚动任务会在最后一天报错；它假设赎回的钱当天就能再买，没有到账时间。
