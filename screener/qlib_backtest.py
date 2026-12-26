@@ -10,7 +10,7 @@ HOME = pathlib.Path("data/screener/qlib").resolve(); BUY, SELL = .0015, .005
 
 def run(mode, name, topk=100, drop=10):
     """month: trade at $open, the value at which the list was made. daily: trade at the first value published after the list was made; Qlib does nothing on days without a new list."""
-    s = pd.read_parquet(HOME / f"scores/{name}.parquet"); days = [pd.Timestamp(d) for d in (HOME / mode / "calendars/day.txt").read_text().split()]; last = [d for d in days if d <= pd.Timestamp("2025-11-30")][-1]
+    s = pd.read_parquet(HOME / f"scores/{name}.parquet"); days = [pd.Timestamp(d) for d in (HOME / mode / "calendars/day.txt").read_text().split()]; last = [d for d in days if d <= min(pd.Timestamp("2025-11-30"), (s.index[-1].to_period("M") + 1).end_time)][-1]          # the month after the last list
     s = s[s.index < last]; start = [d for d in days if d > s.index[0]][0]; signal = s.stack().dropna().rename("score"); signal.index.names = ["datetime", "instrument"]
     strategy = TopkDropoutStrategy(signal=signal.to_frame().swaplevel().sort_index(), topk=topk, n_drop=drop, risk_degree=1 / (1 + BUY)); executor = {"class": "SimulatorExecutor", "module_path": "qlib.backtest.executor", "kwargs": dict(time_per_step="day", generate_portfolio_metrics=True)}
     codes = sorted(signal.index.get_level_values(1).unique()); m, _ = backtest(start_time=start, end_time=last, strategy=strategy, executor=executor, account=1e8, benchmark=pd.Series(0.0, index=days), exchange_kwargs=dict(freq="day", codes=codes, deal_price="open" if mode == "month" else "close", limit_threshold=None, open_cost=BUY, close_cost=SELL, min_cost=0, trade_unit=None))
