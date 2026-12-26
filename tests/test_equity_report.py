@@ -27,7 +27,7 @@ def fix(part, original, revised, warning=""): return dict(part=part, original=or
 plain = lambda text, finish="stop": dict(text=text, finish=finish)
 
 
-def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, draft=False, **change):
+def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, draft=False, chapters_from=None, **change):
     """change: the answers of a step in order, by its name with an s in front (s2_write=[...], sreview=[...]); None for an answer that cannot be read, a number for an HTTP error."""
     monkeypatch.setattr(W, "OUT", tmp_path); monkeypatch.setattr(C, "OUT", tmp_path); sent = []; queue = {k[1:]: list(v) for k, v in change.items()}
 
@@ -38,7 +38,7 @@ def go(tmp_path, monkeypatch, flags=FLAGS, only_notes=False, no_notes=False, dra
         x = queue[name].pop(0) if queue.get(name) else {}
         if isinstance(x, int): return httpx.Response(x, json={})
         return httpx.Response(200, json=dict(id="x", object="chat.completion", created=1, model="m", choices=[dict(index=0, finish_reason=(x or {}).get("finish", "stop"), message=dict(role="assistant", content="坏的回答" if x is None else (usual | x)["text"] if "text" in usual else json.dumps(usual | x, ensure_ascii=False)))], usage=dict(prompt_tokens=10, completion_tokens=5, total_tokens=15)))
-    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes, no_notes=no_notes, draft=draft)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
+    meta = asyncio.run(W.write(P | {"flags": flags}, transport=httpx.MockTransport(reply), key="not-a-real-key", only_notes=only_notes, no_notes=no_notes, draft=draft, chapters_from=chapters_from)); return meta, sent, C.check("000000") if meta["report"] else None, tmp_path / "000000"
 
 
 ORDER = [*(f"{i}_note" for i in range(1, 6)), *(f"{i}_write" for i in range(1, 7)), "review"]; ONE, TWO = W.CHAPTERS[:2]
@@ -91,6 +91,14 @@ def test_a_draft_has_neither_notes_nor_a_review(tmp_path, monkeypatch):
 
 def test_a_report_without_notes_is_still_reviewed(tmp_path, monkeypatch):
     meta, sent, _, _ = go(tmp_path, monkeypatch, no_notes=True); assert [n for n, _ in sent] == ORDER[5:] and meta["checked"] and not meta["without_notes"] and "批注" not in said(sent[0][1]).split("资料到这里结束。")[1]
+
+
+def test_the_ending_can_be_written_again_from_the_same_chapters(tmp_path, monkeypatch):
+    first, _, _, old = go(tmp_path / "a", monkeypatch, no_notes=True, s1_write=[dict(text="第一次写的一句。")], sreview=[dict(corrections=[fix(ONE, "第一次写的一句。", "检查改过的一句。")])]); before = {f.name: f.read_bytes() for f in old.iterdir() if f.is_file()}
+    meta, sent, _, out = go(tmp_path / "b", monkeypatch, no_notes=True, chapters_from="a"); assert [n for n, _ in sent] == ["6_write", "review"] and meta["checked"] and meta["chapters_from"] == "a"
+    assert first["report"]["chapter1"] == "检查改过的一句。" and meta["report"]["chapter1"] == "第一次写的一句。" and "第一次写的一句。" in said(sent[0][1]) and before == {f.name: f.read_bytes() for f in old.iterdir() if f.is_file()}
+    (old / "started.json").write_text(json.dumps(json.loads(before["started.json"]) | {"input": "other"}))
+    with pytest.raises(AssertionError, match="other data"): go(tmp_path / "c", monkeypatch, no_notes=True, chapters_from="a")
 
 
 def test_writing_thinks_less_than_the_review(tmp_path, monkeypatch):
