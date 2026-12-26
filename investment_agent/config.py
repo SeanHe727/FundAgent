@@ -5,7 +5,7 @@ import pathlib
 from pydantic import SecretStr
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-NAME, OPENAI = "DEEPSEEK_API_KEY", "OPENAI_API_KEY"
+NAME, OPENAI, MINIMAX = "DEEPSEEK_API_KEY", "OPENAI_API_KEY", "MINIMAX_API_KEY"
 
 
 class MissingKey(RuntimeError):
@@ -36,3 +36,4 @@ def _key(name, env_file):
 
 def deepseek_api_key(env_file=ROOT / ".env"): return _key(NAME, env_file)
 def openai_api_key(env_file=ROOT / ".env"): return _key(OPENAI, env_file)
+def minimax_api_key(env_file=ROOT / ".env"): return _key(MINIMAX, env_file)

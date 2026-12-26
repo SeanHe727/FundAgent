@@ -13,7 +13,7 @@ from pydantic_ai.models.openai import OpenAIChatModel, OpenAIChatModelSettings
 from pydantic_ai.providers.deepseek import DeepSeekProvider
 from pydantic_ai.providers.openai import OpenAIProvider
 
-from .config import deepseek_api_key, openai_api_key
+from .config import deepseek_api_key, minimax_api_key, openai_api_key
 from .fund_analyst_draft import MAX_RETRIES, PROMPT_VERSION, FundAnalysis, FundPacket, check, prompt, render_report
 
 BASE_URL = "https://api.deepseek.com"
@@ -22,7 +22,9 @@ SETTINGS = OpenAIChatModelSettings(max_tokens=32000, timeout=600, openai_reasoni
 PRICES = {"deepseek-v4-pro": (0.022, 0.66, 1.98), "deepseek-flash": (0.003, 0.15, 0.6)}
 # OpenAI has one price all day. Input that was not in its cache is counted at the price for writing it there, the highest it can cost. developers.openai.com/api/docs/models/gpt-6.2-sol, read 2026-12-26
 OPENAI = {"gpt-6.2-sol": (0.10, 2.50, 10.0)}
-PRICES |= OPENAI
+# platform.minimax.io/docs/guides/pricing-paygo, read 2026-12-26; one price all day
+MINIMAX = {"MiniMax-M4": (0.05, 0.80, 3.10)}
+PRICES |= OPENAI | MINIMAX
 # "store": the provider is asked not to keep the answers
 OPENAI_SETTINGS = OpenAIChatModelSettings(max_tokens=32000, timeout=600, openai_reasoning_effort="high", framing_announcement="never", openai_store=False)
 
@@ -32,7 +34,7 @@ def is_peak(t):
     return t.weekday() < 5 and (1 <= t.hour < 4 or 6 <= t.hour < 10)
 
 
-def peak_price(model, when): return 2 if model not in OPENAI and is_peak(when) else 1
+def peak_price(model, when): return 2 if model not in OPENAI | MINIMAX and is_peak(when) else 1
 
 
 def cached(usage):
@@ -48,6 +50,7 @@ def cost(model, usage, when):
 def connect(model, http, key=None):
     """The provider of this model, with its own address and key. No hidden retries."""
     if model in OPENAI: return OpenAIProvider(openai_client=AsyncOpenAI(api_key=key or openai_api_key().get_secret_value(), base_url="https://api.openai.com/v1", http_client=http, max_retries=0))
+    if model in MINIMAX: return DeepSeekProvider(openai_client=AsyncOpenAI(api_key=key or minimax_api_key().get_secret_value(), base_url="https://api.minimax.io/v1", http_client=http, max_retries=0))      # the same way of asking for and returning the thinking as DeepSeek
     return DeepSeekProvider(openai_client=AsyncOpenAI(api_key=key or deepseek_api_key().get_secret_value(), base_url=BASE_URL, http_client=http, max_retries=0))
 
 

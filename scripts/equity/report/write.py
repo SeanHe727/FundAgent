@@ -1,4 +1,4 @@
-"""Write one report per fund with DeepSeek or OpenAI, chapter by chapter, from frozen data only.
+"""Write one report per fund with DeepSeek, OpenAI or MiniMax, chapter by chapter, from frozen data only.
 
     write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --no-notes | --draft] [--chapters-from RUN] [--settle] CODE [...]
 
@@ -252,7 +252,7 @@ async def write(p, transport=None, key=None, only_notes=False, no_notes=False, d
         if tries >= CALLS: raise RuntimeError("call limit")
         tries += 1
     async def keep(response):
-        await response.aread(); t = dt.datetime.now(dt.timezone.utc); ok = response.status_code == 200; body = json.loads(response.text) if ok else {"error": response.text[:2000]}
+        await response.aread(); t = dt.datetime.now(dt.timezone.utc); body = json.loads(response.text) if response.status_code == 200 else {}; ok = bool(body.get("choices")); body = body if ok else {"error": response.text[:2000]}      # MiniMax can refuse with status 200
         calls.append(dict(step=now, at=t.isoformat(), status=response.status_code, body=body, finish=body["choices"][0]["finish_reason"] if ok else None, cost_usd=cost(MODEL, body["usage"], t) if ok else 0)); save("calls.json", calls)
 
     began = time.monotonic()

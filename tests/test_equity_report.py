@@ -230,6 +230,12 @@ def test_openai_has_its_own_address_and_one_price_all_day():
     assert "api.openai.com" in str(W.connect("gpt-6.2-sol", None, "x").base_url) and "api.deepseek.com" in str(W.connect("deepseek-flash", None, "x").base_url)
 
 
+def test_minimax_has_its_own_address_price_and_thinking(tmp_path, monkeypatch):
+    go(tmp_path / "a", monkeypatch, no_notes=True); monkeypatch.setattr(W, "MODEL", "MiniMax-M4"); meta, sent, _, _ = go(tmp_path / "b", monkeypatch, no_notes=True, chapters_from="a"); ending, review = sent[0][1], sent[1][1]
+    assert meta["checked"] and ending["model"] == "MiniMax-M4" and ending["thinking"] == {"type": "enabled"} and (ending["reasoning_effort"], review["reasoning_effort"]) == ("high", "max") and "96000" in json.dumps(review) and "api.minimax.io" in str(W.connect("MiniMax-M4", None, "x").client.base_url)
+    assert W.cost("MiniMax-M4", dict(prompt_tokens=1_000_000, completion_tokens=100_000), W.dt.datetime(2026, 12, 22, 2)) == pytest.approx(0.80 + 0.31)
+
+
 def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):
     long = "这一句很长，" * 300; meta, sent, found, out = go(tmp_path, monkeypatch, s1_write=[plain(long)]); assert "超过上限" not in said(sent[-1][1]).split("资料到这里结束。")[1]
     assert meta["report"]["chapter1"] == long and meta["over_length"] == [f"它持有什么 {W.size(long):,} 字，上限 {W.LIMIT[0]:,} 字"] and "超过建议的上限：它持有什么" in (out / "report_annotated.md").read_text()
