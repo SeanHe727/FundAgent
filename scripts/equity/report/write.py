@@ -1,6 +1,6 @@
 """Write one report per fund with DeepSeek, OpenAI or MiniMax, chapter by chapter, from frozen data only.
 
-    write.py RUN --data VERSION --budget USD [--model NAME] [--notes | --no-notes | --draft] [--chapters-from RUN | --draft-from RUN] [--settle] CODE [...]
+    write.py RUN --data VERSION --budget USD [--model NAME] [--review-effort high|xhigh|max] [--notes | --no-notes | --draft] [--chapters-from RUN | --draft-from RUN] [--settle] CODE [...]
 
 First the model reads the whole sheet once for each of the five chapters and writes notes on it: one after a passage where there is something
 to say, and a few lines for the chapter. The program puts them, marked as notes, into a copy of that part; the sheet itself stays word for
@@ -15,6 +15,7 @@ chapters are written from the sheet alone and then reviewed. With --draft the ch
 from the sheet alone, without notes and without the review.
 With --chapters-from the five chapters are taken as first written in an earlier run on the same data, and only the ending and the review are asked for.
 With --draft-from the ending is taken too, so that only the review is asked for, for example from another model.
+With --review-effort the review thinks as hard as given instead of the usual for the model; the longest answer allowed stays the same.
 Keeps everything in data/equity/runs/RUN/CODE/ and never overwrites a report; a run that stopped halfway goes on from the last finished
 step. No step starts when it could take the run past the budget. The funds kept for the last check are refused without --settle."""
 import argparse, asyncio, datetime as dt, hashlib, json, re, subprocess, sys, time
@@ -35,7 +36,13 @@ LENGTH = (1000, 900, 600, 500, 150, 350)      # characters suggested for each ch
 LIMIT = (1300, 1200, 800, 650, 200, 450)      # beyond this a chapter is only marked as long; nothing is cut
 
 
-def effort(kind): return (OPENAI_EFFORT if MODEL in OPENAI else EFFORT)[kind]
+REVIEW_EFFORT = None      # set by --review-effort
+
+
+def effort(kind):
+    level, longest = (OPENAI_EFFORT if MODEL in OPENAI else EFFORT)[kind]; return (REVIEW_EFFORT or level if kind == "review" else level), longest
+
+
 def setting(kind): return {**(OPENAI_SETTINGS if MODEL in OPENAI else SETTINGS), "timeout": 1800, "openai_reasoning_effort": effort(kind)[0], "max_tokens": effort(kind)[1]}
 
 
@@ -324,10 +331,10 @@ async def main(ready, budget, **kw):
 
 
 if __name__ == "__main__":
-    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); how = a.add_mutually_exclusive_group(); how.add_argument("--notes", action="store_true"); how.add_argument("--no-notes", action="store_true"); how.add_argument("--draft", action="store_true"); old = a.add_mutually_exclusive_group(); old.add_argument("--chapters-from"); old.add_argument("--draft-from"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
+    a = argparse.ArgumentParser(); a.add_argument("run"); a.add_argument("codes", nargs="+"); a.add_argument("--data", required=True); a.add_argument("--budget", type=float, required=True); a.add_argument("--model", choices=list(PRICES), default=MODEL); a.add_argument("--review-effort", choices=["high", "xhigh", "max"]); how = a.add_mutually_exclusive_group(); how.add_argument("--notes", action="store_true"); how.add_argument("--no-notes", action="store_true"); how.add_argument("--draft", action="store_true"); old = a.add_mutually_exclusive_group(); old.add_argument("--chapters-from"); old.add_argument("--draft-from"); a.add_argument("--settle", action="store_true"); a = a.parse_args()
     from freeze import load
     program = subprocess.run(["git", "-C", str(ROOT), "describe", "--always", "--dirty"], capture_output=True, text=True).stdout.strip()
-    OUT, MODEL = RUNS / a.run, a.model; ready = [load(a.data, c) | {"program": program} for c in a.codes]
+    OUT, MODEL, REVIEW_EFFORT = RUNS / a.run, a.model, a.review_effort; ready = [load(a.data, c) | {"program": program} for c in a.codes]
     if (kept := [p["code"] for p in ready if p["group"] == "kept"]) and not a.settle: raise SystemExit(f"{kept} are kept for the last check; nothing was sent")
     done = asyncio.run(main(ready, a.budget, only_notes=a.notes, no_notes=a.no_notes, draft=a.draft, chapters_from=a.chapters_from, draft_from=a.draft_from))
     if failed := [m["code"] for m in done if m["status"] == "failed"]: raise SystemExit(f"no report for {failed}")

@@ -240,6 +240,8 @@ def test_one_model_can_review_what_another_wrote(tmp_path, monkeypatch):
     go(tmp_path / "a", monkeypatch, no_notes=True, s6_write=[dict(conclusion="第一次写的结论。")], sreview=[dict(corrections=[fix("结论", "第一次写的结论。", "别的结论。")])]); monkeypatch.setattr(W, "MODEL", "gpt-6.2-sol")
     meta, sent, _, _ = go(tmp_path / "b", monkeypatch, no_notes=True, draft_from="a", sreview=[dict(corrections=[fix("结论", "第一次写的结论。", "Sol 改过的结论。")])])
     assert [n for n, _ in sent] == ["review"] and sent[0][1]["model"] == "gpt-6.2-sol" and "第一次写的结论。" in said(sent[0][1]) and meta["report"]["conclusion"] == "Sol 改过的结论。" and meta["first_report"]["conclusion"] == "第一次写的结论。" and (meta["draft_from"], meta["chapters_model"]) == ("a", "deepseek-flash")
+    assert sent[0][1]["reasoning_effort"] == "xhigh"; monkeypatch.setattr(W, "REVIEW_EFFORT", "high"); _, sent, _, out = go(tmp_path / "c", monkeypatch, no_notes=True, draft_from="a")
+    assert (sent[0][1]["reasoning_effort"], sent[0][1]["max_completion_tokens"]) == ("high", 48_000) and json.loads((out / "started.json").read_text())["effort"]["review"] == "high"
 
 
 def test_a_long_chapter_is_only_marked(tmp_path, monkeypatch):
