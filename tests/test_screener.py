@@ -105,3 +105,11 @@ def test_daily_features_do_not_look_ahead_and_falls_are_measured_forward():
     z = D * 0; z.loc[ends[5]:, "a"] = 0; inside = days[days.searchsorted(ends[5]) + 3]; z.loc[inside, "a"] = -.2; f = Y.fall(z, ends, 2)
     assert abs(f.a[ends[5]] + .2) < 1e-9 and abs(f.a[ends[4]] + .2) < 1e-9 and f.a[ends[6]] == 0 and f.a[ends[3]] == 0 and f.iloc[-2:].isna().all().all()
     w = pd.DataFrame(False, index=ends, columns=list("abc")); w.loc[ends[14], "b"] = True; assert Y.look(D, m, ends, w)["d_vol"].loc[ends[15]].isna().tolist() == [False, True, False]
+
+
+def test_style_exposures_are_found_without_looking_ahead():
+    from screener import style as Z
+    g = np.random.default_rng(4); days = pd.bdate_range("2018-01-01", periods=560); z = pd.DataFrame(g.normal(0, .01, (560, 5)), index=days, columns=["mkt", "mid", "small", "growth", "s86"]); D = pd.DataFrame({"a": z.mkt + .8 * z.growth + .001, "b": z.mkt - .5 * z.small}, index=days) + g.normal(0, .002, (560, 2)); ends = list(pd.Series(days, index=days.to_period("M")).groupby(level=0).max())[:-1]
+    full, cut = Z.look(D, z, ends), Z.look(D[:ends[15]], z[:ends[15]], ends[:16])
+    for k in full: pd.testing.assert_series_equal(full[k].loc[ends[15]], cut[k].loc[ends[15]], check_names=False, obj=k)
+    f = {k: v.loc[ends[15]] for k, v in full.items()}; assert abs(f["x_growth"].a - .8) < .1 and abs(f["x_small"].b + .5) < .1 and abs(f["x_own"].a - .001) < .0005 and f["x_own"].a > f["x_own"].b
