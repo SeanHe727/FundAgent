@@ -113,3 +113,20 @@ def test_style_exposures_are_found_without_looking_ahead():
     full, cut = Z.look(D, z, ends), Z.look(D[:ends[15]], z[:ends[15]], ends[:16])
     for k in full: pd.testing.assert_series_equal(full[k].loc[ends[15]], cut[k].loc[ends[15]], check_names=False, obj=k)
     f = {k: v.loc[ends[15]] for k, v in full.items()}; assert abs(f["x_growth"].a - .8) < .1 and abs(f["x_small"].b + .5) < .1 and abs(f["x_own"].a - .001) < .0005 and f["x_own"].a > f["x_own"].b
+
+
+def test_dropout_changes_at_most_that_many_and_only_for_better_funds():
+    from screener.rebalance import hold
+    g = np.random.default_rng(1); c = [f"{i:02d}" for i in range(30)]; R = pd.DataFrame(0.0, index=MONTHS[:12], columns=c); s = pd.DataFrame(g.random((11, 30)), index=R.index[:11], columns=c)
+    _, t = hold(s, R, k=10, drop=3); assert t.iloc[1:].max() <= .3 + 1e-9 and t.iloc[1:].min() > 0
+    same = pd.DataFrame([s.iloc[0]] * 11, index=s.index); assert hold(same, R, k=10, drop=3)[1].iloc[1:].abs().max() < 1e-12
+    _, both = hold(s, R, k=10, drop=3, leave=20); assert (both <= t + .31).all() and both.sum() < t.sum()
+
+
+def test_second_layer_and_lists_use_nothing_from_the_future():
+    from screener import blend as B
+    g = np.random.default_rng(2); c = [f"{i:03d}" for i in range(200)]; m = list(MONTHS[:40]); mk = lambda: pd.DataFrame(g.random((40, 200)), index=m, columns=c); a, b = mk(), mk(); goal = B.place(.8 * a + .2 * b + .3 * mk()); goal.iloc[37:] = np.nan
+    s, w = B.learned({"a": a, "b": b}, goal, m, 3, m[15]); late = goal.copy(); late.iloc[28:] = g.random((12, 200)); s2, _ = B.learned({"a": a, "b": b}, late, m, 3, m[15])          # at month 30 only goals up to month 27 were complete
+    pd.testing.assert_series_equal(s.loc[m[30]], s2.loc[m[30]]); assert not np.allclose(s.loc[m[36]], s2.loc[m[36]]); assert w.iloc[-1].a > 2 * w.iloc[-1].b > 0
+    band = B.bands(b); hard, soft = (W.top(B.arrange(a, band, h), 100) for h in ("hard", "soft")); n = lambda M: pd.concat([(M & (band == k)).sum(axis=1) for k in range(1, 6)], axis=1)
+    assert (n(hard) == 20).all().all() and (n(soft) >= 10).all().all() and (soft.sum(axis=1) == 100).all(); best = W.top(a, 50); assert (soft & best).sum().sum() == best.sum().sum()
