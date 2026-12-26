@@ -132,3 +132,16 @@ def test_second_layer_and_lists_use_nothing_from_the_future():
     pd.testing.assert_series_equal(s.loc[m[30]], s2.loc[m[30]]); assert not np.allclose(s.loc[m[36]], s2.loc[m[36]]); assert w.iloc[-1].a > 2 * w.iloc[-1].b > 0
     band = B.bands(b); hard, soft = (W.top(B.arrange(a, band, h), 100) for h in ("hard", "soft")); n = lambda M: pd.concat([(M & (band == k)).sum(axis=1) for k in range(1, 6)], axis=1)
     assert (n(hard) == 20).all().all() and (n(soft) >= 10).all().all() and (soft.sum(axis=1) == 100).all(); best = W.top(a, 50); assert (soft & best).sum().sum() == best.sum().sum()
+
+
+def test_size_and_managers_are_known_only_after_they_were_published():
+    from screener import extra as X
+    R = pd.DataFrame(np.random.default_rng(6).normal(0, .04, (60, 3)), index=MONTHS[:60], columns=list("abc")); last = [d for d in pd.date_range(MONTHS[0], MONTHS[59], freq="QE")]
+    q = pd.DataFrame([(c, d, 90. - i, np.nan, 8., float(np.exp(1 + .1 * i))) for c in "abc" for i, d in enumerate(last)], columns=["code", "date", "stock", "bond", "cash", "size"]); f = X.size_look(q, R); k = 8; m = R.index[R.index.to_period("M") == last[k].to_period("M")][0]; i = list(R.index).index(m)
+    assert f["s_size"].a.iloc[i] == pytest.approx(1 + .1 * (k - 1)) and f["s_size"].a.iloc[i + 1] == pytest.approx(1 + .1 * k)          # the report of a quarter end is used one month later
+    assert f["s_flow"].a.iloc[i + 1] == pytest.approx(.1 - np.log1p(R.a.iloc[i - 2:i + 1]).sum()) and X.size_look(q[q.date <= last[k]], R)["s_size"].a.iloc[i + 9:].isna().all()
+    D = lambda n, days=0: MONTHS[n] + pd.Timedelta(days=days); t = pd.DataFrame([("a", D(0, 5), D(20, 5), "p1"), ("a", D(20, 6), D(40, 5), "p1 p2"), ("a", D(40, 6), pd.NaT, "p2"), ("b", D(10, 5), pd.NaT, "p1"), ("c", D(0, 5), pd.NaT, "p3")], columns=["code", "start", "end", "ids"]); own = R - .001; size = f["s_size"]
+    full = X.manager_look(t, R, own, size); n = 30; old = t[t.start <= R.index[n]].copy(); old.loc[old.end > R.index[n], "end"] = pd.NaT; cut = X.manager_look(old, R.iloc[:n + 1], own.iloc[:n + 1], size.iloc[:n + 1])
+    for key in full: pd.testing.assert_series_equal(full[key].iloc[n], cut[key].iloc[n], check_names=False, obj=key)
+    assert full["m_people"].a.iloc[30] == 2 and full["m_people"].a.iloc[45] == 1 and full["m_load"].b.iloc[30] == 2 and full["m_left"].a.iloc[41] == 1 and full["m_left"].a.iloc[50] == 0 and full["m_changes"].a.iloc[45] == 2
+    assert full["m_tenure"].a.iloc[30] > 28 and full["m_tenure"].a.iloc[45] < 26; x = np.r_[own.a.iloc[2:12], (own.a.iloc[12:31].values + own.b.iloc[12:31].values) / 2].sum() / (29 + 24); assert full["m_skill"].b.iloc[30] == pytest.approx(x)
