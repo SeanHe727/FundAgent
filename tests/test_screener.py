@@ -85,3 +85,12 @@ def test_pool_keeps_a_fund_until_it_falls_out_of_the_wider_list():
     from screener.pool import pool, new_names
     s = pd.DataFrame([[5, 4, 3, 2, 1], [4, 2.5, 5, 3, 1], [1, 2, 5, 4, 3]], index=MONTHS[:3], columns=list("abcde"), dtype=float); M = pool(s, 2, 3)
     assert [set(M.columns[r]) for r in M.values] == [{"a", "c"} if i == 1 else {"a", "b"} if i == 0 else {"c", "d"} for i in range(3)] and new_names(M) == 1
+
+
+def test_goals_look_only_where_they_should(world):
+    from screener import goals as N
+    R, I = world; full, cut = N.recent(R, I), N.recent(R.iloc[:40], I.iloc[:40])
+    for k in full: pd.testing.assert_series_equal(full[k].iloc[39], cut[k].iloc[39], check_names=False, obj=k)
+    r = pd.DataFrame({"a": [0, .1, -.2, .05, -.1]}, index=MONTHS[:5]); m = pd.Series([0, .1, -.1, .1, -.1], index=r.index); L = np.log1p(r)
+    assert abs(N.fall(L, 4).a.iloc[0] - (.8 * 1.05 * .9 - 1)) < 1e-9 and N.fall(L, 4).a.iloc[1:].isna().all()
+    assert abs(N.capture(L, m, 4, True).a.iloc[0] - (0 - .05) / 2) < 1e-9 and abs(N.capture(L, m, 4, False).a.iloc[0] - (-.1 + 0) / 2) < 1e-9
