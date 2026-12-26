@@ -1,0 +1,61 @@
+"""Guards against results that look better than they are. Run with screener/.venv; skipped where lightgbm is missing."""
+import numpy as np, pandas as pd, pytest
+pytest.importorskip("lightgbm")
+from screener import features as F, methods as M, panel as P, portfolio as Q, walk as W
+
+MONTHS = pd.date_range("2012-01-31", periods=72, freq="ME")
+
+
+@pytest.fixture(scope="module")
+def world():
+    g = np.random.default_rng(3); m = g.normal(.005, .05, 72); R = pd.DataFrame(m[:, None] * g.uniform(.8, 1.2, 400) + g.normal(0, .03, (72, 400)), index=MONTHS, columns=[f"{i:06d}" for i in range(400)])
+    R.iloc[:20, :50] = np.nan; R.iloc[50:, 50:60] = np.nan; return R, pd.DataFrame({"hs300": m, "funds": m}, index=MONTHS)
+
+
+def table(R, I, h=3):
+    f = F.features(R, I); ok = F.eligible(f); return F.stack(f, I, ok), F.percentile(F.forward(R, h, []), ok), ok
+
+
+def test_features_do_not_change_when_the_future_is_removed(world):
+    R, I = world; full = F.features(R, I); cut = F.features(R.iloc[:40], I.iloc[:40])
+    for k in full: pd.testing.assert_series_equal(full[k].iloc[39], cut[k].iloc[39], check_names=False, obj=k)
+
+
+def test_training_months_are_complete():
+    months = list(MONTHS); assert W.known(months, months[20], 3)[-1] == months[17] and W.known(months, months[2], 3) == []
+
+
+def test_scores_do_not_change_when_the_future_is_removed(world):
+    R, I = world; n = 50; a = table(R, I); b = table(R.iloc[:n], I.iloc[:n]); make = lambda: M.Boost(top=.3, leaves=7, trees=30); t = MONTHS[n - 1]
+    x, y = (W.walk(make, q[0], q[1], list(q[1].index), t, t, 3).loc[t] for q in (a, b)); pd.testing.assert_series_equal(x, y)
+
+
+@pytest.mark.parametrize("make", [lambda: M.Boost(trees=50), lambda: M.Ranker(trees=50), lambda: M.Linear(), lambda: M.Forest(trees=40)])
+def test_shuffled_answers_give_chance_and_a_planted_signal_is_found(world, make):
+    R, I = world; X, pct, ok = table(R, I); g = np.random.default_rng(5); mixed = pct.apply(lambda r: pd.Series(g.permutation(r.dropna().to_numpy(copy=True)), index=r.dropna().index).reindex(r.index), axis=1)
+    run = lambda p: W.hits(W.top(W.walk(make, X, p, list(MONTHS), MONTHS[45], MONTHS[66], 3), 40), p, .5).mean()
+    assert abs(run(mixed) - .5) < .06
+    seen = X["r6x1"].unstack().reindex(columns=pct.columns); planted = (seen + pd.DataFrame(g.normal(0, .3, seen.shape), index=seen.index, columns=seen.columns)).where(pct.reindex(seen.index).notna()).rank(axis=1, pct=True)
+    assert run(planted) > .75
+
+
+def test_closed_fund_becomes_cash_and_missing_month_has_no_answer():
+    R = pd.DataFrame({"a": [.1, .1, np.nan, np.nan], "b": [.1, np.nan, .1, .1]}, index=MONTHS[:4]); f = F.forward(R, 2, ["a"]); assert f.a.iloc[0] == pytest.approx(.1) and np.isnan(f.b.iloc[0])
+
+
+def test_fees_follow_what_is_traded():
+    R = pd.DataFrame(0.0, index=MONTHS[:4], columns=list("abcd")); pick = pd.DataFrame([[1, 1, 0, 0], [1, 1, 0, 0], [0, 1, 1, 0]], index=MONTHS[:3], columns=list("abcd")).astype(bool)
+    net, turn = Q.run(pick, R); assert net.tolist() == pytest.approx([-.0015, 0, -.5 * .0065]) and turn.iloc[2] == pytest.approx(.5)
+
+
+def test_dividend_is_put_back_and_split_is_not_a_loss():
+    d = pd.date_range("2020-01-01", periods=5); n = pd.DataFrame({"unit": [1, 1.1, 1.0, 1.0, .5], "acc": [1, 1.1, 1.1, 1.1, .6]}, index=d); r, bad = P.total_return(n); assert r.tolist() == pytest.approx([.1, 0, 0, 0]) and bad == 1
+
+
+def test_share_classes_are_one_fund(): assert len({P.base(x) for x in ("某某成长混合A", "某某成长混合C", "某某成长混合(LOF)A", "某某成长混合")}) == 1
+
+
+def test_accumulated_nav_that_moves_faster_after_a_split_is_not_a_dividend():
+    g = np.random.default_rng(2); d = pd.date_range("2020-01-01", periods=80); u = (1 + pd.Series(g.normal(0, .01, 80), index=d)).cumprod().round(4); true = u.pct_change().iloc[1:]; acc = 5 + 3.66 * u
+    r, bad = P.total_return(pd.DataFrame({"unit": u, "acc": acc})); assert np.allclose(r, true, atol=1e-6) and bad == 0
+    paid = u.copy(); paid.iloc[40:] -= .1; r, _ = P.total_return(pd.DataFrame({"unit": paid, "acc": acc})); assert r.iloc[39] == pytest.approx(true.iloc[39], abs=.002)
