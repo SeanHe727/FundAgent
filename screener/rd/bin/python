@@ -1,0 +1,6 @@
+#!/bin/bash
+# Stands in for "python" wherever RD-Agent runs code the model wrote: a clean environment (no keys), the sandbox in box.sb, at most 15 minutes.
+here="$(cd "$(dirname "$0")/.." && pwd -P)"; root="$(cd "$here/../.." && pwd -P)"; env="$root/data/screener/rd/env"; base="$(dirname "$(dirname "$(readlink -f "$env/bin/python")")")"; ws="$(pwd -P)"
+case "$ws" in "$root"/data/screener/rd/work/*) ;; *) echo "not a work folder: $ws"; exit 3;; esac
+exec /usr/bin/env -i PATH=/usr/bin:/bin HOME="$ws" TMPDIR="$ws" MPLCONFIGDIR="$ws" PYTHONPATH="$ws" PYTHONHASHSEED=0 PYTHONDONTWRITEBYTECODE=1 PYTHONWARNINGS=ignore OMP_NUM_THREADS=6 \
+  /usr/bin/perl -e 'alarm shift; exec @ARGV' "${BOX_SECONDS:-900}" /usr/bin/sandbox-exec -D ENV="$env" -D BASE="$base" -D DATA="$root/data/screener/rd/give" -D TOOL="$here/box.py" -D FIT="$here/fit.py" -D WS="$ws" -f "$here/box.sb" "$env/bin/python" "$here/box.py" "$@"
