@@ -64,3 +64,10 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 ## 阶段 3：每个月权重相同
 
 `targets_train.py 目标 模型 每月等权` 训练，然后 `python -m screener.months blend`、`lists`、Qlib 回测 `后_W..` 和 `前_W..`，最后 `python -m screener.months tables`。结果和原来的权重分不出好坏，所以默认仍是每只基金等权。
+
+## 三项诊断（不重新训练）
+
+- `checks/inputs.py`：每个输入特征在波动档内的 Rank IC，按年份和行情分开。
+- `checks/inputs_later.py`：每个月只用以前的结果选特征，看规律还在不在（先跑 `inputs.py`）。
+- `checks/held.py`：推荐名单和实际持仓的重合、各自收益。`qlib_backtest.py` 的每日模式现在会另存每月名单后第一天的持仓。
+- `checks/starts.py`：同一条换仓规则从不同月份开始，看六因子的领先是不是运气。

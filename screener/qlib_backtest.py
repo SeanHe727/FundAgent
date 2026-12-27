@@ -15,7 +15,7 @@ def run(mode, name, topk=100, drop=10):
     s = s[s.index < last]; start = [d for d in days if d > s.index[0]][0]; signal = s.stack().dropna().rename("score"); signal.index.names = ["datetime", "instrument"]
     strategy = TopkDropoutStrategy(signal=signal.to_frame().swaplevel().sort_index(), topk=topk, n_drop=drop, risk_degree=1 / (1 + BUY)); executor = {"class": "SimulatorExecutor", "module_path": "qlib.backtest.executor", "kwargs": dict(time_per_step="day", generate_portfolio_metrics=True)}
     codes = sorted(signal.index.get_level_values(1).unique()); m, _ = backtest(start_time=start, end_time=last, strategy=strategy, executor=executor, account=1e8, benchmark=pd.Series(0.0, index=days), exchange_kwargs=dict(freq="day", codes=codes, deal_price="open" if mode == "month" else "close", limit_threshold=None, open_cost=BUY, close_cost=SELL, min_cost=0, trade_unit=None))
-    report, held = m["1day"]; report.to_parquet(HOME / f"report_{mode}_{name}.parquet"); w = {d: p.get_stock_weight_dict() for d, p in held.items()} if mode == "month" else {}
+    report, held = m["1day"]; report.to_parquet(HOME / f"report_{mode}_{name}.parquet"); after = {next(d for d in days if d > t) for t in s.index}; w = {d: p.get_stock_weight_dict() for d, p in held.items() if mode == "month" or d in after}          # in daily mode what is held at the close of the first day after each list
     pd.DataFrame(w).T.to_parquet(HOME / f"held_{mode}_{name}.parquet") if w else None; return report
 
 
