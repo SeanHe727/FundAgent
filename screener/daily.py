@@ -27,12 +27,12 @@ def load(end=C.SEAL):
     D = pd.read_parquet(S.HOME / "daily.parquet")[:end]; return D, S.index("930950").pct_change(fill_method=None).reindex(D.index).fillna(0), pd.read_parquet(S.HOME / "daily_wrong.parquet")[:end]
 
 
-def look(D, m, months, wrong=None):
-    """Features at each month end from the last 245 trading days up to that day. Needs 200 of them; a year with a wrong month gives nothing."""
-    out = {}; V, mk = D.values.astype("float64"), m.values; at = D.index.searchsorted(pd.DatetimeIndex(months), side="right")
+def look(D, m, months, wrong=None, n=12):
+    """Features at each month end from the last n months (245 trading days a year) up to that day, plus the same measures over the last 60 days. Needs 200 of 245 days; a wrong month inside the n months gives nothing."""
+    YEAR = round(245 * n / 12); out = {}; V, mk = D.values.astype("float64"), m.values; at = D.index.searchsorted(pd.DatetimeIndex(months), side="right")
     for t, e in zip(months, at):
         if e < YEAR: continue
-        w, b = V[e - YEAR:e], mk[e - YEAR:e]; fine = (~np.isnan(w)).sum(axis=0) >= 200; w = np.where(fine & ~np.isnan(w), w, 0); q, bq = w[-QUARTER:], b[-QUARTER:]; f = {}
+        w, b = V[e - YEAR:e], mk[e - YEAR:e]; fine = (~np.isnan(w)).sum(axis=0) >= YEAR * 200 / 245; w = np.where(fine & ~np.isnan(w), w, 0); q, bq = w[-QUARTER:], b[-QUARTER:]; f = {}
         lev = np.vstack([np.zeros(w.shape[1]), np.log1p(w).cumsum(axis=0)]); peak = np.maximum.accumulate(lev); lq = lev[-QUARTER - 1:]; f["d_r5"], f["d_r20"] = lev[-1] - lev[-6], lev[-1] - lev[-21]
         f["d_vol"], f["d_vol60"] = w.std(axis=0), q.std(axis=0); f["d_calmer"] = f["d_vol60"] / np.where(f["d_vol"] > 0, f["d_vol"], np.nan); f["d_down"], f["d_down60"] = np.sqrt((np.minimum(w, 0) ** 2).mean(axis=0)), np.sqrt((np.minimum(q, 0) ** 2).mean(axis=0))
         f["d_fall"], f["d_fall60"], f["d_from_high"] = (lev - peak).min(axis=0), (lq - np.maximum.accumulate(lq)).min(axis=0), lev[-1] - peak[-1]; f["d_since_high"] = YEAR - (len(lev) - 1 - np.argmax(lev[::-1], axis=0)); f["d_worst5"] = (lev[5:] - lev[:-5]).min(axis=0)
@@ -41,7 +41,7 @@ def look(D, m, months, wrong=None):
         f["d_up"], f["d_dn"] = (w[b > 0] - b[b > 0][:, None]).mean(axis=0), (w[b < 0] - b[b < 0][:, None]).mean(axis=0); f["d_steady"] = f["d_own"] / np.where(f["d_ownvol"] > 0, f["d_ownvol"], np.nan); f["d_skew"] = ((w - w.mean(axis=0)) ** 3).mean(axis=0) / np.where(f["d_vol"] > 0, f["d_vol"], np.nan) ** 3
         for k, v in f.items(): out.setdefault(k, {})[t] = np.where(fine, v, np.nan)
     out = {k: pd.DataFrame(v, index=D.columns).T.reindex(months) for k, v in out.items()}
-    if wrong is not None: bad = wrong.reindex(index=months, columns=D.columns).fillna(False).astype(float).rolling(12, min_periods=1).max() > 0; out = {k: v.where(~bad) for k, v in out.items()}
+    if wrong is not None: bad = wrong.reindex(index=months, columns=D.columns).fillna(False).astype(float).rolling(n, min_periods=1).max() > 0; out = {k: v.where(~bad) for k, v in out.items()}
     return out
 
 

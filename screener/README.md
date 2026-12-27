@@ -25,3 +25,16 @@ Qlib 装在单独的环境里：`uv venv --python 3.12 data/screener/qlib_env`�
 3. `data/screener/qlib_env/bin/python screener/qlib_backtest.py month 名单`（或 `daily`）用 Qlib 的换仓和回测。名单是 `data/screener/qlib/scores/` 里的分数文件。
 
 用在基金上要注意三点：Qlib 的中国市场默认设置把一期涨跌 9.5% 以上的当成涨跌停，不买也不卖，要设 `limit_threshold=None`；没有 `day_future.txt` 时，滚动任务会在最后一天报错；它假设赎回的钱当天就能再买，没有到账时间。
+
+## 实验矩阵（61 组，全部由 Qlib 训练）
+
+先把数据写成 Qlib 格式（`qlib_export`），然后：
+
+```
+screener/.venv/bin/python -m screener.matrix_data                      # 统一基金池、三种参考周期、两种标签
+PYTHONHASHSEED=0 data/screener/qlib_env/bin/python screener/matrix_train.py first 12 百分位 lgb      # 第一层：lgb forest ridge double
+PYTHONHASHSEED=0 data/screener/qlib_env/bin/python screener/matrix_train.py join                     # 36 组融合
+screener/.venv/bin/python -m screener.matrix_eval lists                 # 每组的名单
+data/screener/qlib_env/bin/python screener/qlib_backtest.py daily 后_E01 前_E01                       # 动态调仓
+screener/.venv/bin/python -m screener.matrix_eval tables                # 对比表
+```

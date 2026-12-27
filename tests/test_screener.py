@@ -145,3 +145,14 @@ def test_size_and_managers_are_known_only_after_they_were_published():
     for key in full: pd.testing.assert_series_equal(full[key].iloc[n], cut[key].iloc[n], check_names=False, obj=key)
     assert full["m_people"].a.iloc[30] == 2 and full["m_people"].a.iloc[45] == 1 and full["m_load"].b.iloc[30] == 2 and full["m_left"].a.iloc[41] == 1 and full["m_left"].a.iloc[50] == 0 and full["m_changes"].a.iloc[45] == 2
     assert full["m_tenure"].a.iloc[30] > 28 and full["m_tenure"].a.iloc[45] < 26; x = np.r_[own.a.iloc[2:12], (own.a.iloc[12:31].values + own.b.iloc[12:31].values) / 2].sum() / (29 + 24); assert full["m_skill"].b.iloc[30] == pytest.approx(x)
+
+
+def test_inputs_look_back_no_further_than_they_say():
+    from screener import daily as Y
+    g = np.random.default_rng(8); days = pd.bdate_range("2015-01-01", periods=900); m = pd.Series(g.normal(0, .01, 900), index=days); D = pd.DataFrame(m.values[:, None] + g.normal(0, .004, (900, 4)), index=days, columns=list("abcd")); ends = list(pd.Series(days, index=days.to_period("M")).groupby(level=0).max())
+    L = (1 + D).cumprod(); R = L.reindex(ends).pct_change(fill_method=None); R.iloc[0] = L.loc[ends[0]] - 1; I = pd.DataFrame({"hs300": (1 + m).cumprod().reindex(ends).pct_change(fill_method=None).fillna(0)}); I["funds"] = I.hs300; t = ends[36]; ok = R.notna()
+    def at(R, I, D, m, n):
+        f = F.features(R, I, n); f.pop("age"); f |= Y.look(D, m, list(R.index), None, n); return F.stack(f, I, ok, n).loc[t]
+    for n, months, bars in ((6, 6, 123), (12, 12, 245), (24, 24, 490)):
+        R2, I2, D2, m2 = R.copy(), I.copy(), D.copy(), m.copy(); far = ends[36 - months]; R2[R2.index <= far] = g.normal(0, .1, R2[R2.index <= far].shape); I2[I2.index <= far] = .07; day = days[days.searchsorted(t, side="right") - bars]; D2[D2.index < day] = .01; m2[m2.index < day] = -.01
+        pd.testing.assert_frame_equal(at(R, I, D, m, n), at(R2, I2, D2, m2, n), rtol=1e-4)
