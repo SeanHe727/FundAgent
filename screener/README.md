@@ -38,3 +38,15 @@ screener/.venv/bin/python -m screener.matrix_eval lists                 # 每组
 data/screener/qlib_env/bin/python screener/qlib_backtest.py daily 后_E01 前_E01                       # 动态调仓
 screener/.venv/bin/python -m screener.matrix_eval tables                # 对比表
 ```
+
+## 阶段 1：Rank IC 排查
+
+`screener/checks/` 里的脚本都从仓库根目录运行：`PYTHONPATH=. data/screener/qlib_env/bin/python screener/checks/<名字>.py`，结果写到 `data/screener/stage1/`。
+
+- `leak_check.py`：清盘基金覆盖、截断数据重算输入、换数据源重算收益。
+- `cause.py`：把 Rank IC 拆成风格部分和基金自己的部分，按年、按基金类型统计。
+- `missing.py`：假设漏掉一些清盘基金，Rank IC 最多会变多少。
+- `fewer.py 1|2`：每月只用 550 只基金训练 LightGBM。
+- `spread.py`：入选基金的实际排名每 5% 一档，以及第二层学到的权重。
+
+结论：早期的高 Rank IC 不是数据问题。风格部分从约 0.21 降到约 -0.03，基金自己的部分从约 0.11 降到约 0.05，但每年都不是负的。
