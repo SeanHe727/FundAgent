@@ -60,3 +60,7 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 2. `data/screener/qlib_env/bin/python screener/targets_train.py 目标 lgb|forest|ridge` 训练，随机森林每次约 7 分钟。
 3. `python -m screener.targets blend`，再 `lists`，然后用 `qlib_backtest.py daily` 回测 `后_T..` 和 `前_T..`。
 4. `python -m screener.targets tables` 出总表。
+
+## 阶段 3：每个月权重相同
+
+`targets_train.py 目标 模型 每月等权` 训练，然后 `python -m screener.months blend`、`lists`、Qlib 回测 `后_W..` 和 `前_W..`，最后 `python -m screener.months tables`。结果和原来的权重分不出好坏，所以默认仍是每只基金等权。

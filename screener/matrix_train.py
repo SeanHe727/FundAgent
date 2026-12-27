@@ -9,6 +9,7 @@ from qlib.contrib.model.linear import LinearModel
 from qlib.data.dataset import DatasetH
 from qlib.data.dataset.handler import DataHandlerLP
 from qlib.data.dataset.loader import StaticDataLoader
+from qlib.data.dataset.weight import Reweighter
 from qlib.model.base import Model
 from qlib.model.ens.ensemble import AverageEnsemble
 from qlib.workflow import R
@@ -23,8 +24,14 @@ LGB = dict(learning_rate=.03, num_leaves=7, min_data_in_leaf=500, bagging_fracti
 class Forest(Model):
     """scikit-learn's random forest behind Qlib's model interface."""
     def __init__(self, **k): self.model = RandomForestRegressor(**k)
-    def fit(self, dataset): d = dataset.prepare("train", col_set=["feature", "label"], data_key=DataHandlerLP.DK_L); self.model.fit(d["feature"].values, d["label"].values.squeeze()); return self
+    def fit(self, dataset, reweighter=None): d = dataset.prepare("train", col_set=["feature", "label"], data_key=DataHandlerLP.DK_L); self.model.fit(d["feature"].values, d["label"].values.squeeze(), sample_weight=None if reweighter is None else reweighter.reweight(d).values); return self
     def predict(self, dataset, segment="test"): x = dataset.prepare(segment, col_set="feature", data_key=DataHandlerLP.DK_I); return pd.Series(self.model.predict(x.values), x.index)
+
+
+class SameMonths(Reweighter):
+    """Every month of the training part counts the same, however many funds it has; the weights average 1, so that the penalties of the models keep their size."""
+    def __init__(self): pass
+    def reweight(self, data): t = pd.Series(data.index.get_level_values("datetime"), data.index); return len(data) / t.nunique() / t.map(t.value_counts())
 
 
 MAKE = {"lgb": lambda s: LGBModel(loss="mse", num_boost_round=300, seed=s, **LGB),
@@ -34,7 +41,7 @@ MAKE = {"lgb": lambda s: LGBModel(loss="mse", num_boost_round=300, seed=s, **LGB
         "nnls": lambda s: LinearModel(estimator="nnls", fit_intercept=True)}
 
 
-def walk(X, y, make, first, seed=1, last="2025-10-31"):
+def walk(X, y, make, first, seed=1, last="2025-10-31", weights=None):
     """Refit every 3 months on all earlier months whose 3-month outcome was complete by then. Returns the forward scores and the weights of linear models."""
     months = [pd.Timestamp(d) for d in (HOME / "month/calendars/day.txt").read_text().split()]; a = [m for m in months if m >= pd.Timestamp(first) - pd.Timedelta(days=30)][0]; b = [m for m in months if m <= pd.Timestamp(last)][-1]
     H_ = DataHandlerLP(data_loader=StaticDataLoader(pd.concat({"feature": X, "label": y.to_frame("y")}, axis=1)), learn_processors=[{"class": "DropnaLabel"}])
@@ -43,7 +50,7 @@ def walk(X, y, make, first, seed=1, last="2025-10-31"):
     for t in RollingGen(step=3, rtype=RollingGen.ROLL_EX, trunc_days=H, ds_extra_mod_func=None, task_copy_func=share).generate(task):
         g = t["dataset"]["kwargs"]["segments"]; assert months.index(g["train"][1]) + H <= months.index(g["test"][0]); np.random.seed(seed); model = make(seed); name = type(model).__name__
         data = DatasetH(handler=H_, segments={**g, "valid": (g["train"][1], g["train"][1])} if name == "DEnsembleModel" else g)          # DoubleEnsemble insists on a validation part; without early stopping it is only printed, never used
-        with contextlib.redirect_stdout(io.StringIO()): model.fit(data, **({"verbose_eval": 0} if name == "LGBModel" else {}))
+        with contextlib.redirect_stdout(io.StringIO()): model.fit(data, **({"verbose_eval": 0} if name == "LGBModel" else {}), **({"reweighter": weights} if weights is not None else {}))
         out.append(model.predict(data))
         if name == "LinearModel": w[g["test"][0]] = pd.Series(model.coef_, X.columns)
     return pd.concat(out).rename("score"), pd.DataFrame(w).T
