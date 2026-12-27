@@ -156,3 +156,11 @@ def test_inputs_look_back_no_further_than_they_say():
     for n, months, bars in ((6, 6, 123), (12, 12, 245), (24, 24, 490)):
         R2, I2, D2, m2 = R.copy(), I.copy(), D.copy(), m.copy(); far = ends[36 - months]; R2[R2.index <= far] = g.normal(0, .1, R2[R2.index <= far].shape); I2[I2.index <= far] = .07; day = days[days.searchsorted(t, side="right") - bars]; D2[D2.index < day] = .01; m2[m2.index < day] = -.01
         pd.testing.assert_frame_equal(at(R, I, D, m, n), at(R2, I2, D2, m2, n), rtol=1e-4)
+
+
+def test_left_over_removes_what_known_exposures_explain():
+    from screener.targets import left_over
+    g = np.random.default_rng(0); m = pd.date_range("2020-01-31", periods=2, freq="ME"); c = [f"{i:06d}" for i in range(300)]; Z = {k: pd.DataFrame(g.normal(size=(2, 300)), m, c) for k in ("a", "b")}; own = pd.DataFrame(g.normal(size=(2, 300)), m, c)
+    y = .1 + 3 * Z["a"] - 2 * Z["b"] + .01 * own; y.iloc[0, 5] = np.nan; r = left_over(y, Z)
+    assert np.isnan(r.iloc[0, 5]) and r.std(axis=1).max() < .012
+    assert abs(r.iloc[1].corr(Z["a"].iloc[1])) < 1e-6 and r.iloc[1].corr(own.iloc[1]) > .98

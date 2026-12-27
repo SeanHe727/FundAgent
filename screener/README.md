@@ -51,3 +51,12 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 
 结论：早期的高 Rank IC 不是数据问题。风格部分从约 0.21 降到约 -0.03，基金自己的部分从约 0.11 降到约 0.05，但每年都不是负的。
 - `bands.py`：波动五档内部的 Rank IC，按同期行情和两个区间分开（行情只能事后知道，只用于诊断；要先跑 `cause.py`）。
+
+## 阶段 2：六种预测目标
+
+只改预测目标，其他和实验矩阵一样（24 个月、三种模型、等权融合）。
+
+1. `python -m screener.targets labels` 生成四种新目标。
+2. `data/screener/qlib_env/bin/python screener/targets_train.py 目标 lgb|forest|ridge` 训练，随机森林每次约 7 分钟。
+3. `python -m screener.targets blend`，再 `lists`，然后用 `qlib_backtest.py daily` 回测 `后_T..` 和 `前_T..`。
+4. `python -m screener.targets tables` 出总表。
