@@ -78,3 +78,13 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 - `inputs_train.py 精简8|精简16|精简8加市场 lgb|forest|ridge`：每次重新训练时，只用当时已有结果的月份挑特征。加 `check` 会检查没有用到未来数据，不写文件。
 - `fewer_inputs.py lists|tables`：做名单，和全部特征比较。
 - 结果：没有一种可靠地好过全部特征。精简8 在早期更差；精简16 和全部特征差不多；更多市场信息没有帮助。
+
+## RD-Agent 试验
+
+`rd/` 让微软的 RD-Agent（提交 484776c）在我们的基金数据上自己提特征、自己设计模型。它写的代码在沙盒里运行：不能联网，读不到密钥，只能写自己的文件夹。数据、环境和记录在 `data/screener/rd/`，不进 git。
+
+1. `rd/data.py` 准备给代理的数据（只到 2021 年底）和验收用的数据。
+2. `rd/loop.py 金额上限 小时数` 启动，花到上限自动停；`rd/agent.py` 是场景和打分，`rd/make.py`、`rd/fit.py`、`rd/score.py` 是算特征、训练和回测。必须保留 `LITELLM_MODE=PRODUCTION`，否则 LiteLLM 会自己读 `.env`，密钥会进日志。
+3. `rd/accept.py` 用代理没看过的 2022-01 到 2025-11 验收；`rd/random_picks.py` 和 10 组随机选的基金比较；`python -m screener.rd.report` 出 Excel。
+
+结果（39 轮，接受 7 轮，$4.77）：研究期超额从每年 1.1% 升到 3.9%，但在没看过的年份，最终选择（2.5%）和起点的 LightGBM（2.5%）一样，找到的 13 个特征没有带来可靠的提高。所以不用它替换现在的主架构。
