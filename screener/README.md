@@ -50,3 +50,4 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 - `spread.py`：入选基金的实际排名每 5% 一档，以及第二层学到的权重。
 
 结论：早期的高 Rank IC 不是数据问题。风格部分从约 0.21 降到约 -0.03，基金自己的部分从约 0.11 降到约 0.05，但每年都不是负的。
+- `bands.py`：波动五档内部的 Rank IC，按同期行情和两个区间分开（行情只能事后知道，只用于诊断；要先跑 `cause.py`）。
