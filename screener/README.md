@@ -71,3 +71,10 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 - `checks/inputs_later.py`：每个月只用以前的结果选特征，看规律还在不在（先跑 `inputs.py`）。
 - `checks/held.py`：推荐名单和实际持仓的重合、各自收益。`qlib_backtest.py` 的每日模式现在会另存每月名单后第一天的持仓。
 - `checks/starts.py`：同一条换仓规则从不同月份开始，看六因子的领先是不是运气。
+
+## 阶段 4：精简输入特征
+
+- `market.py`：8 个市场数字，都是名单当时就知道的。
+- `inputs_train.py 精简8|精简16|精简8加市场 lgb|forest|ridge`：每次重新训练时，只用当时已有结果的月份挑特征。加 `check` 会检查没有用到未来数据，不写文件。
+- `fewer_inputs.py lists|tables`：做名单，和全部特征比较。
+- 结果：没有一种可靠地好过全部特征。精简8 在早期更差；精简16 和全部特征差不多；更多市场信息没有帮助。
