@@ -1,5 +1,6 @@
 """Qlib's own TopkDropout strategy, exchange and account on our scores. Runs in Qlib's own environment:
-data/screener/qlib_env/bin/python screener/qlib_backtest.py month|daily NAME ...   (NAME: a file in data/screener/qlib/scores)"""
+data/screener/qlib_env/bin/python screener/qlib_backtest.py month|daily NAME ...   (NAME: a file in data/screener/qlib/scores)
+A name ending in "_留200" holds a list that was worked out beforehand (screener.matrix_keep): its members always score above everybody else, so with a drop limit of 100 Qlib sells exactly those who left and buys exactly those who joined."""
 import pathlib, sys, time
 import pandas as pd, qlib
 from qlib.backtest import backtest
@@ -20,4 +21,4 @@ def run(mode, name, topk=100, drop=10):
 
 if __name__ == "__main__":
     qlib.init(provider_uri=str(HOME / sys.argv[1]), region="cn", limit_threshold=None)          # otherwise Qlib refuses to trade whatever moved 9.5% or more in a step, the daily limit of shares
-    for n in sys.argv[2:]: t = time.time(); r = run(sys.argv[1], n); net = r["return"] - r["cost"]; print("RESULT", sys.argv[1], n, len(r), "steps, money at the end", round((1 + net).prod(), 4), round(time.time() - t), "s", flush=True)
+    for n in sys.argv[2:]: t = time.time(); r = run(sys.argv[1], n, drop=100 if "_留" in n else 10); net = r["return"] - r["cost"]; print("RESULT", sys.argv[1], n, len(r), "steps, money at the end", round((1 + net).prod(), 4), round(time.time() - t), "s", flush=True)
