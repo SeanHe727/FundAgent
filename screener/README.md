@@ -88,3 +88,14 @@ screener/.venv/bin/python -m screener.matrix_eval tables                # 对比
 3. `rd/accept.py` 用代理没看过的 2022-01 到 2025-11 验收；`rd/random_picks.py` 和 10 组随机选的基金比较；`python -m screener.rd.report` 出 Excel。
 
 结果（39 轮，接受 7 轮，$4.77）：研究期超额从每年 1.1% 升到 3.9%，但在没看过的年份，最终选择（2.5%）和起点的 LightGBM（2.5%）一样，找到的 13 个特征没有带来可靠的提高。所以不用它替换现在的主架构。
+
+## 和随机选基金对比
+
+任何结果旁边都要放随机选的成绩：同一套规则、同样扣费。先跑 `checks/held.py`，再依次跑：
+
+- `checks/random_main.py 0 19`（Qlib 环境）：20 组随机组合，主要和早期两段。
+- `checks/shape.py`：波动档内，分数从高到低各段的未来 3 个月收益。
+- `checks/decay.py`：选中后 1 到 12 个月，每月还多赚多少。
+- `checks/why.py`、`checks/why_report.py`：每一步各赚或亏多少，出 Excel。
+
+结论：早期四路等权每年比随机多 4.4 个点（范围 2.0 到 7.4）；2019 到 2025.11 只多 0.7（-2.6 到 +3.3）。主因是预测变弱（档内 Rank IC 从 .177 到 .050），不是换仓规则；换仓限制和手续费又吃掉一部分。最大回撤 -39.0%，随机平均 -44.7%。
